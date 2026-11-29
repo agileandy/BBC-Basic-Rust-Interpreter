@@ -1115,21 +1115,44 @@ mod tests {
             pane.set_allow_shell(allowed);
             pane.start(ctx.program.clone(), &mut ctx);
             if let Some(key) = key {
-                let question = "Run host command: echo issue213? Y=once A=all N=no";
-                let deadline = Instant::now() + LIMIT;
-                while !text(&pane.screen).iter().any(|row| row == question) {
-                    assert!(Instant::now() < deadline, "the question shows");
-                    let output = &pane.worker.as_ref().expect("a worker").output;
-                    let message = output.recv_timeout(LIMIT).expect("a message");
-                    pane.apply(message, &mut ctx);
-                }
-                pane.key(press(KeyCode::Char(key)), &mut ctx);
+                answer_question(&mut pane, &mut ctx, "echo issue213", key);
             }
             assert!(pane.wait_for_run(&mut ctx, LIMIT));
             let rows = text(&pane.screen);
             assert!(rows.iter().any(|row| row.contains(shown)), "{rows:?}");
             assert!(pane.stop(LIMIT));
         }
+    }
+
+    /// Show the messages of the worker until the question for `command`
+    /// shows, then press `key`.
+    fn answer_question(pane: &mut RunPane, ctx: &mut Context, command: &str, key: char) {
+        let question = format!("Run host command: {command}? Y=once A=all N=no");
+        let deadline = Instant::now() + LIMIT;
+        while !text(&pane.screen).iter().any(|row| *row == question) {
+            assert!(Instant::now() < deadline, "the question shows");
+            let output = &pane.worker.as_ref().expect("a worker").output;
+            let message = output.recv_timeout(LIMIT).expect("a message");
+            pane.apply(message, ctx);
+        }
+        pane.key(press(KeyCode::Char(key)), ctx);
+    }
+
+    #[test]
+    fn the_print_column_is_0_after_the_question() {
+        // Issue #214: the question ends at column 0 of a new line, so COUNT,
+        // the comma zones and TAB start again at column 0
+        let mut ctx = context(
+            "10 PRINT \"abcdef\";: A$ = SHELL$(\"echo x\"): PRINT \"[\" + STR$(COUNT) + \"]\"",
+        );
+        let mut pane = RunPane::default();
+        pane.set_allow_shell(true);
+        pane.start(ctx.program.clone(), &mut ctx);
+        answer_question(&mut pane, &mut ctx, "echo x", 'y');
+        assert!(pane.wait_for_run(&mut ctx, LIMIT));
+        let rows = text(&pane.screen);
+        assert!(rows.iter().any(|row| row == "[0]"), "{rows:?}");
+        assert!(pane.stop(LIMIT));
     }
 
     #[test]

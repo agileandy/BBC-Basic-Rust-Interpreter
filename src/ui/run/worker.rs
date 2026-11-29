@@ -88,26 +88,56 @@ pub(super) enum FromWorker {
 const QUESTION: &str = "Run host command: ";
 const CHOICES: &str = "? Y=once A=all N=no";
 
-/// The question before the host command `command`, for a screen of `width`
-/// columns. A command that is too long is cut, with "..." at the end. One
-/// column stays free for the echo of the answer. Each control character
-/// shows as "?", so that a carriage return or an escape code cannot hide a
-/// part of the command.
-fn shell_question(command: &str, width: usize) -> String {
-    let shown: Vec<char> = command
+/// The Unicode format characters (general category Cf, Unicode 15.1), as
+/// ranges. A format character has no glyph, or it changes the direction of
+/// the text, so it can hide a part of a command.
+const FORMAT_CHARACTERS: &[(char, char)] = &[
+    ('\u{AD}', '\u{AD}'),
+    ('\u{600}', '\u{605}'),
+    ('\u{61C}', '\u{61C}'),
+    ('\u{6DD}', '\u{6DD}'),
+    ('\u{70F}', '\u{70F}'),
+    ('\u{890}', '\u{891}'),
+    ('\u{8E2}', '\u{8E2}'),
+    ('\u{180E}', '\u{180E}'),
+    ('\u{200B}', '\u{200F}'),
+    ('\u{202A}', '\u{202E}'),
+    ('\u{2060}', '\u{2064}'),
+    ('\u{2066}', '\u{206F}'),
+    ('\u{FEFF}', '\u{FEFF}'),
+    ('\u{FFF9}', '\u{FFFB}'),
+    ('\u{110BD}', '\u{110BD}'),
+    ('\u{110CD}', '\u{110CD}'),
+    ('\u{13430}', '\u{1343F}'),
+    ('\u{1BCA0}', '\u{1BCA3}'),
+    ('\u{1D173}', '\u{1D17A}'),
+    ('\u{E0001}', '\u{E0001}'),
+    ('\u{E0020}', '\u{E007F}'),
+];
+
+/// True for a format character (category Cf).
+fn is_format(c: char) -> bool {
+    FORMAT_CHARACTERS
+        .iter()
+        .any(|&(first, last)| (first..=last).contains(&c))
+}
+
+/// The question before the host command `command`, with all of the
+/// command: a long question wraps on the next rows, so that no part of the
+/// command is hidden. Each control character and each format character
+/// shows as "?", so that a carriage return, an escape code or a direction
+/// override cannot hide a part of the command.
+fn shell_question(command: &str) -> String {
+    let shown: String = command
         .chars()
-        .map(|c| if c.is_control() { '?' } else { c })
+        .map(|c| {
+            if c.is_control() || is_format(c) {
+                '?'
+            } else {
+                c
+            }
+        })
         .collect();
-    let room = width
-        .saturating_sub(1)
-        .saturating_sub(QUESTION.len() + CHOICES.len());
-    let shown: String = if shown.len() <= room {
-        shown.into_iter().collect()
-    } else {
-        let mut cut: String = shown[..room.saturating_sub(3)].iter().collect();
-        cut.push_str("...");
-        cut
-    };
     format!("{QUESTION}{shown}{CHOICES}")
 }
 
@@ -396,9 +426,11 @@ impl Link {
     /// nothing. Escape is N, and it gives no Escape error. At a Quit, give
     /// Refuse: the Quit stays.
     fn confirm_shell(&mut self, command: &str) -> ShellAnswer {
+        // A resize during the run: the new line check and the wrap of the
+        // question use the size of the pane now
+        self.fit();
         self.new_line();
-        let question = shell_question(command, self.screen.width);
-        self.write(&question);
+        self.write(&shell_question(command));
         let (answer, echo) = loop {
             match self.next_key(None, false, None) {
                 KeyWait::Key(key) => match key.to_ascii_uppercase() {
@@ -843,23 +875,42 @@ mod tests {
     }
 
     #[test]
-    fn the_question_is_cut_to_the_width_and_shows_no_control_character() {
+    fn the_question_shows_no_control_character_and_no_format_character() {
         assert_eq!(
-            shell_question("ls", 80),
-            "Run host command: ls? Y=once A=all N=no"
-        );
-        // One column stays free for the answer
-        let long = "x".repeat(200);
-        let question = shell_question(&long, 60);
-        assert_eq!(question.chars().count(), 59);
-        assert_eq!(
-            question,
-            format!("Run host command: {}...? Y=once A=all N=no", "x".repeat(19))
+            shell_question("ls caf\u{e9}"),
+            "Run host command: ls caf\u{e9}? Y=once A=all N=no"
         );
         // A carriage return or an escape code cannot hide the command
         assert_eq!(
-            shell_question("rm x\rls\x1b", 80),
+            shell_question("rm x\rls\x1b"),
             "Run host command: rm x?ls?? Y=once A=all N=no"
+        );
+        // Nor can a format character: a zero width space, a direction
+        // override or isolate, a byte order mark or a tag character
+        assert_eq!(
+            shell_question("a\u{200b}b\u{202e}c\u{2066}d\u{2069}e\u{feff}f\u{e0041}g\u{ad}h"),
+            "Run host command: a?b?c?d?e?f?g?h? Y=once A=all N=no"
+        );
+    }
+
+    #[test]
+    fn a_command_longer_than_the_width_shows_each_character() {
+        // The tail of a long command is not cut: it wraps on the next rows
+        let command = format!("echo{}; rm -rf ~/issue214", " ".repeat(300));
+        let (given, _, link) = confirm(&command, keys("y"));
+        assert_eq!(given, ShellAnswer::Once);
+        let link = link.borrow();
+        let screen = &link.screen;
+        assert!(command.len() > screen.width);
+        let shown: String = screen
+            .history
+            .iter()
+            .chain(&screen.grid)
+            .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.c))
+            .collect();
+        assert!(
+            shown.contains(&format!("{QUESTION}{command}{CHOICES}Y")),
+            "{shown:?}"
         );
     }
 

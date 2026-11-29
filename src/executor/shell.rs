@@ -115,7 +115,11 @@ impl Executor {
         let Some(console) = self.console.0.as_mut() else {
             return Ok(true);
         };
-        match console.confirm_shell(text) {
+        let answer = console.confirm_shell(text);
+        // The question moved the cursor of the console to a new line: COUNT,
+        // the comma zones and TAB start from its column
+        self.follow_console_column();
+        match answer {
             ShellAnswer::Once => Ok(true),
             ShellAnswer::Run => {
                 self.shell.confirmed = true;
@@ -123,6 +127,9 @@ impl Executor {
             }
             ShellAnswer::Refuse => match self.take_interrupt() {
                 Some(Interrupt::Quit) => Ok(false),
+                // Not with the IDE console: it takes Escape at the question
+                // as the answer N, so the refusal gives ERR 160. Another
+                // console can keep the Escape pending.
                 Some(Interrupt::Escape) => Err(BBCBasicError::Escape),
                 None => Err(BBCBasicError::ShellRefused),
             },
