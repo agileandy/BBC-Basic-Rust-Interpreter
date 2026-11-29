@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use bbc_basic_interpreter::executor::{Console, Executor, Interrupt};
 use bbc_basic_interpreter::program::ProgramStore;
 use bbc_basic_interpreter::runner::run_program;
-use bbc_basic_interpreter::shell::{self, End};
+use bbc_basic_interpreter::shell::{self, End, Mode};
 use bbc_basic_interpreter::tokenizer::tokenize;
 use bbc_basic_interpreter::ui::{parse_options, Options, Start, USAGE};
 
@@ -251,8 +251,13 @@ fn test_the_default_time_limit_is_30_seconds() {
 #[test]
 fn test_the_function_stops_a_command_at_the_time_limit() {
     let start = Instant::now();
-    let ended = shell::run(shell::sh("sleep 10"), Duration::from_secs(1), &mut || false)
-        .expect("sh starts");
+    let ended = shell::run(
+        shell::sh("sleep 10"),
+        Duration::from_secs(1),
+        Mode::Collect,
+        &mut || false,
+    )
+    .expect("sh starts");
     assert_eq!(ended.end, End::TimeLimit);
     assert_eq!(ended.status, 128 + 9);
     assert!(start.elapsed() < Duration::from_secs(4));
@@ -265,6 +270,7 @@ fn test_the_function_stops_a_pipeline_at_the_time_limit() {
     let ended = shell::run(
         shell::sh("sleep 213.25 | cat"),
         Duration::from_secs(1),
+        Mode::Collect,
         &mut || false,
     )
     .expect("sh starts");
@@ -286,7 +292,13 @@ fn test_the_function_stops_a_pipeline_at_the_time_limit() {
 fn test_the_function_stops_a_command_at_a_stop_request() {
     let start = Instant::now();
     let mut stop = || start.elapsed() > Duration::from_millis(300);
-    let ended = shell::run(shell::sh("sleep 10"), shell::TIME_LIMIT, &mut stop).expect("sh starts");
+    let ended = shell::run(
+        shell::sh("sleep 10"),
+        shell::TIME_LIMIT,
+        Mode::Collect,
+        &mut stop,
+    )
+    .expect("sh starts");
     assert_eq!(ended.end, End::Stopped);
     assert!(start.elapsed() < Duration::from_secs(4));
 }
@@ -296,6 +308,7 @@ fn test_the_function_gives_the_exit_status_and_both_outputs() {
     let ended = shell::run(
         shell::sh("printf out; printf err >&2; exit 5"),
         shell::TIME_LIMIT,
+        Mode::Collect,
         &mut || false,
     )
     .expect("sh starts");
@@ -307,15 +320,21 @@ fn test_the_function_gives_the_exit_status_and_both_outputs() {
 
 // ---------------------------------------------------------------- Escape
 
-/// A console that keeps the text, and gives Escape after the flag is set.
-struct EscapeLater {
-    text: Arc<Mutex<String>>,
-    escape: Arc<AtomicBool>,
+/// A console that keeps the text and the time of each write. It gives the
+/// interrupt `kind` after the flag is set. An Escape clears the flag, and a
+/// Quit stays, as the console of the IDE does.
+struct InterruptLater {
+    text: Arc<Mutex<Vec<(Instant, String)>>>,
+    flag: Arc<AtomicBool>,
+    kind: Interrupt,
 }
 
-impl Console for EscapeLater {
+impl Console for InterruptLater {
     fn write(&mut self, text: &str) {
-        self.text.lock().unwrap().push_str(text);
+        self.text
+            .lock()
+            .unwrap()
+            .push((Instant::now(), text.to_string()));
     }
     fn clear(&mut self) {}
     fn read_line(&mut self) -> Option<String> {
@@ -325,32 +344,162 @@ impl Console for EscapeLater {
         None
     }
     fn interrupt(&mut self) -> Option<Interrupt> {
-        self.escape
-            .swap(false, Ordering::SeqCst)
-            .then_some(Interrupt::Escape)
+        let set = match self.kind {
+            Interrupt::Escape => self.flag.swap(false, Ordering::SeqCst),
+            Interrupt::Quit => self.flag.load(Ordering::SeqCst),
+        };
+        set.then_some(self.kind)
     }
+}
+
+/// Run the program with the permission and a console that gives `kind`
+/// after `delay` (None: never). Give the result, the writes and the time
+/// of the start.
+fn run_with_console(
+    source: &[&str],
+    kind: Interrupt,
+    delay: Option<Duration>,
+) -> (Result<(), String>, Vec<(Instant, String)>, Instant) {
+    let flag = Arc::new(AtomicBool::new(false));
+    let text = Arc::new(Mutex::new(Vec::new()));
+    let console = InterruptLater {
+        text: Arc::clone(&text),
+        flag: Arc::clone(&flag),
+        kind,
+    };
+    if let Some(delay) = delay {
+        thread::spawn(move || {
+            thread::sleep(delay);
+            flag.store(true, Ordering::SeqCst);
+        });
+    }
+    let start = Instant::now();
+    let (result, _) = run_program_with(source, true, None, Some(Box::new(console)));
+    let writes = text.lock().unwrap().clone();
+    (result, writes, start)
+}
+
+fn joined(writes: &[(Instant, String)]) -> String {
+    writes.iter().map(|(_, text)| text.as_str()).collect()
 }
 
 #[test]
 fn test_escape_stops_the_command() {
-    let escape = Arc::new(AtomicBool::new(false));
-    let console = EscapeLater {
-        text: Arc::new(Mutex::new(String::new())),
-        escape: Arc::clone(&escape),
-    };
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(300));
-        escape.store(true, Ordering::SeqCst);
-    });
-    let start = Instant::now();
-    let (result, _) = run_program_with(
+    let (result, _, start) = run_with_console(
         &["10 SHELL \"sleep 10\""],
-        true,
-        None,
-        Some(Box::new(console)),
+        Interrupt::Escape,
+        Some(Duration::from_millis(300)),
     );
     assert_eq!(result, error_at_10("Escape"));
     assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
+fn test_a_quit_stops_the_command_and_the_program_with_no_error() {
+    // With no ON ERROR, an Escape error would end the run with
+    // "Escape at line 10". A Quit ends it with no error.
+    for line in ["10 SHELL \"sleep 10\"", "10 A$ = SHELL$(\"sleep 10\")"] {
+        let (result, writes, start) = run_with_console(
+            &[line, "20 PRINT \"after\""],
+            Interrupt::Quit,
+            Some(Duration::from_millis(300)),
+        );
+        assert_eq!(result, Ok(()), "{line}");
+        assert_eq!(joined(&writes), "", "{line}");
+        assert!(start.elapsed() < Duration::from_secs(4), "{line}");
+    }
+}
+
+#[test]
+fn test_shell_statement_shows_the_output_as_it_comes() {
+    let (result, writes, start) = run_with_console(
+        &["10 SHELL \"echo first; sleep 1; echo second\""],
+        Interrupt::Escape,
+        None,
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(joined(&writes), "first\nsecond\n");
+    let (first, _) = writes.first().expect("a write");
+    assert!(
+        first.duration_since(start) < Duration::from_millis(800),
+        "the first line shows before the command ends"
+    );
+}
+
+#[test]
+fn test_shell_statement_has_no_string_limit() {
+    let (result, output) = run_allowed(&["10 SHELL \"head -c 70000 /dev/zero | tr '\\0' x\""]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "x".repeat(70000));
+}
+
+#[test]
+fn test_shell_statement_shows_a_character_split_between_2_reads() {
+    // The 2 bytes of U+00E9 come in 2 writes of the command
+    let (result, output) = run_allowed(&["10 SHELL \"printf '\\303'; sleep 0.2; printf '\\251'\""]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "\u{e9}");
+}
+
+// ---------------------------------------------------------------- review K1, K2, K5, K7
+
+#[test]
+fn test_a_large_error_output_does_not_stop_the_command() {
+    let (result, output) = run_allowed(&[
+        "10 A$ = SHELL$(\"head -c 70000 /dev/zero | tr '\\0' e >&2; echo ok\")",
+        "20 PRINT A$; \" \"; LEN(SHELLERROR$); \" \"; SHELLSTATUS",
+    ]);
+    assert_eq!(result, Ok(()));
+    let values: Vec<&str> = output.split_whitespace().collect();
+    assert_eq!(values, ["ok", "65535", "0"]);
+}
+
+#[test]
+fn test_a_background_job_does_not_delay_the_result() {
+    let start = Instant::now();
+    let (result, output) = run_allowed(&["10 PRINT SHELL$(\"sleep 213.75 & echo hi\")"]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "hi\n");
+    assert!(start.elapsed() < Duration::from_millis(800));
+    thread::sleep(Duration::from_millis(200));
+    let found = Command::new("pgrep")
+        .args(["-f", "sleep 213.75"])
+        .output()
+        .expect("pgrep runs");
+    assert!(found.stdout.is_empty(), "the background job ended");
+}
+
+#[test]
+fn test_a_process_that_leaves_the_group_does_not_hold_the_result() {
+    // The process keeps the output pipe open after it leaves the group
+    let start = Instant::now();
+    let (result, output) = run_allowed(&[
+        "10 PRINT SHELL$(\"echo hi; perl -e 'use POSIX; POSIX::setsid(); sleep 3' &\")",
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "hi\n");
+    assert!(start.elapsed() < Duration::from_millis(2500));
+}
+
+#[test]
+fn test_the_string_limit_applies_to_the_text_after_the_utf8_change() {
+    // 30000 bytes that are not UTF-8 become 90000 bytes of U+FFFD. LEN has
+    // no store of a variable, so only SHELL$ can give the error.
+    let (result, _) = run_allowed(&[
+        "10 PRINT LEN(SHELL$(\"head -c 30000 /dev/zero | LC_ALL=C tr '\\0' '\\377'\"))",
+    ]);
+    assert_eq!(result, error_at_10("String too long"));
+}
+
+#[test]
+fn test_a_carriage_return_before_the_final_new_line_is_removed() {
+    let (result, output) = run_allowed(&[
+        "10 A$ = SHELL$(\"printf 'a\\r\\n'; printf 'e\\r\\n' >&2\")",
+        "20 PRINT LEN(A$); \" \"; LEN(SHELLERROR$)",
+    ]);
+    assert_eq!(result, Ok(()));
+    let values: Vec<&str> = output.split_whitespace().collect();
+    assert_eq!(values, ["1", "1"]);
 }
 
 // ---------------------------------------------------------------- old names

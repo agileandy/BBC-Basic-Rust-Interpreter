@@ -5,31 +5,19 @@
 //! `run`, and no other path starts a process.
 //!
 //! The child gets the current directory and the environment of the
-//! interpreter. Its standard input is closed. Two threads read the standard
-//! output and the standard error, so that a full pipe does not stop the
-//! child. The child has its own process group, so that a stop ends each
-//! command of a pipeline.
+//! interpreter. Its standard input is closed. The child has its own process
+//! group, so that a stop ends each command of a pipeline and each
+//! background job. The poll loop reads the 2 output pipes with no block, so
+//! a full pipe does not stop the child, and no thread waits on a pipe.
 
-use std::io::{self, Read};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::io;
+use std::process::{Command, ExitStatus};
+use std::time::Duration;
 
 use crate::variables::MAX_STRING_LENGTH;
 
 /// The longest time that a command can run.
 pub const TIME_LIMIT: Duration = Duration::from_secs(30);
-
-/// The time between 2 checks of the child, the time limit and the stop
-/// request.
-const POLL_STEP: Duration = Duration::from_millis(10);
-
-/// The longest wait for the output pipes to close after the child ends. A
-/// process that left the process group can keep a pipe open.
-const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 /// The cause of the end of a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,10 +26,20 @@ pub enum End {
     Exited,
     /// The time limit stopped the command
     TimeLimit,
-    /// A stop request (Escape) stopped the command
+    /// A stop request (Escape or Quit) stopped the command
     Stopped,
-    /// The output was longer than the string limit, so the command stopped
+    /// The standard output was longer than the string limit, so the
+    /// command stopped (`Mode::Collect` only)
     TooLong,
+}
+
+/// What `run` does with the standard output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Keep it in `Ended::stdout`, with the string limit
+    Collect,
+    /// Give it to `Watch::output` as it comes, with no limit
+    Stream,
 }
 
 /// The result of a command.
@@ -50,10 +48,28 @@ pub struct Ended {
     pub end: End,
     /// The exit status, or the signal number plus 128 for a stopped child
     pub status: i32,
-    /// The standard output. Bytes that are not UTF-8 change to U+FFFD.
+    /// The standard output (empty in `Mode::Stream`). Bytes that are not
+    /// UTF-8 change to U+FFFD.
     pub stdout: String,
-    /// The standard error. Bytes that are not UTF-8 change to U+FFFD.
+    /// The standard error, cut at the string limit. Bytes that are not
+    /// UTF-8 change to U+FFFD.
     pub stderr: String,
+}
+
+/// The caller of `run`: the stop request, and the output in `Mode::Stream`.
+pub trait Watch {
+    /// True to stop the command. `run` asks about each 10 ms.
+    fn stop(&mut self) -> bool;
+
+    /// Text of the standard output, in `Mode::Stream`.
+    fn output(&mut self, _text: &str) {}
+}
+
+/// A function is a watch with only a stop request.
+impl<F: FnMut() -> bool> Watch for F {
+    fn stop(&mut self) -> bool {
+        self()
+    }
 }
 
 /// The command `/bin/sh -c text`.
@@ -63,117 +79,32 @@ pub fn sh(text: &str) -> Command {
     command
 }
 
-/// Run the command. Stop it at the time limit `limit`, when `stop` gives
-/// true, or when an output is longer than the string limit. Give an error
-/// only if the command does not start.
+/// Run the command. Stop it at the time limit `limit`, when `watch` asks
+/// for a stop, or (in `Mode::Collect`) when the standard output is longer
+/// than the string limit. Give an error only if the command does not start
+/// or the system fails.
+#[cfg(unix)]
 pub fn run(
-    mut command: Command,
+    command: Command,
     limit: Duration,
-    stop: &mut dyn FnMut() -> bool,
+    mode: Mode,
+    watch: &mut dyn Watch,
 ) -> io::Result<Ended> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child = command.spawn()?;
-    let too_long = Arc::new(AtomicBool::new(false));
-    let stdout = read_on_thread(child.stdout.take(), Arc::clone(&too_long));
-    let stderr = read_on_thread(child.stderr.take(), Arc::clone(&too_long));
-
-    let start = Instant::now();
-    let mut end = End::Exited;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if too_long.load(Ordering::SeqCst) {
-            end = End::TooLong;
-        } else if start.elapsed() >= limit {
-            end = End::TimeLimit;
-        } else if stop() {
-            end = End::Stopped;
-        } else {
-            thread::sleep(POLL_STEP);
-            continue;
-        }
-        stop_group(&mut child);
-        break child.wait()?;
-    };
-
-    let stdout = collect(&stdout);
-    let stderr = collect(&stderr);
-    if end == End::Exited && too_long.load(Ordering::SeqCst) {
-        end = End::TooLong;
-    }
-    Ok(Ended {
-        end,
-        status: status_value(status),
-        stdout,
-        stderr,
-    })
+    unix::run(command, limit, mode, watch)
 }
 
-/// The bytes of a pipe, and a message when the pipe closes.
-struct PipeText {
-    bytes: Arc<Mutex<Vec<u8>>>,
-    closed: Receiver<()>,
-}
-
-/// Read the pipe to its end on a new thread. Keep a maximum of one byte
-/// more than the string limit, and then set `too_long`.
-fn read_on_thread<R: Read + Send + 'static>(
-    pipe: Option<R>,
-    too_long: Arc<AtomicBool>,
-) -> PipeText {
-    let bytes = Arc::new(Mutex::new(Vec::new()));
-    let (sender, closed) = mpsc::channel();
-    let kept = Arc::clone(&bytes);
-    thread::spawn(move || {
-        if let Some(mut pipe) = pipe {
-            let mut buffer = [0u8; 8192];
-            loop {
-                match pipe.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(count) => {
-                        let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-                        let room = (MAX_STRING_LENGTH + 1).saturating_sub(kept.len());
-                        kept.extend_from_slice(&buffer[..count.min(room)]);
-                        if kept.len() > MAX_STRING_LENGTH {
-                            too_long.store(true, Ordering::SeqCst);
-                        }
-                    }
-                }
-            }
-        }
-        let _ = sender.send(());
-    });
-    PipeText { bytes, closed }
-}
-
-/// The text of a pipe. Wait a maximum of `CLOSE_WAIT` for the pipe to
-/// close, then give the bytes that came.
-fn collect(pipe: &PipeText) -> String {
-    let _ = pipe.closed.recv_timeout(CLOSE_WAIT);
-    let bytes = pipe.bytes.lock().unwrap_or_else(PoisonError::into_inner);
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// Stop the child and each process of its process group.
-fn stop_group(child: &mut Child) {
-    #[cfg(unix)]
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: kill has no memory effects. A negative pid is the group.
-        unsafe {
-            libc::kill(-group, libc::SIGKILL);
-        }
-        return;
-    }
-    let _ = child.kill();
+/// The shell needs a Unix host: process groups and pipes with no block.
+#[cfg(not(unix))]
+pub fn run(
+    _command: Command,
+    _limit: Duration,
+    _mode: Mode,
+    _watch: &mut dyn Watch,
+) -> io::Result<Ended> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "SHELL needs a Unix host",
+    ))
 }
 
 /// The exit status, or the signal number plus 128.
@@ -189,4 +120,283 @@ fn status_value(status: ExitStatus) -> i32 {
         }
     }
     -1
+}
+
+/// The text of the bytes, cut at the string limit on a character boundary.
+fn text_in_limit(bytes: &[u8]) -> String {
+    let mut text = String::from_utf8_lossy(bytes).into_owned();
+    if text.len() > MAX_STRING_LENGTH {
+        let mut cut = MAX_STRING_LENGTH;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    text
+}
+
+/// A decoder of UTF-8 text that comes in parts. A character that a part
+/// cuts waits for the next part.
+#[derive(Debug, Default)]
+struct Utf8Parts {
+    pending: Vec<u8>,
+}
+
+impl Utf8Parts {
+    /// The text of the bytes that came, with the bytes of a cut character
+    /// kept for the next part. A byte that is not UTF-8 changes to U+FFFD.
+    fn decode(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let mut text = String::new();
+        let mut rest: &[u8] = &self.pending;
+        while !rest.is_empty() {
+            match std::str::from_utf8(rest) {
+                Ok(valid) => {
+                    text.push_str(valid);
+                    rest = &[];
+                }
+                Err(error) => {
+                    let (valid, after) = rest.split_at(error.valid_up_to());
+                    text.push_str(&String::from_utf8_lossy(valid));
+                    match error.error_len() {
+                        Some(bad) => {
+                            text.push('\u{FFFD}');
+                            rest = &after[bad..];
+                        }
+                        // A cut character at the end: keep it
+                        None => {
+                            rest = after;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let used = self.pending.len() - rest.len();
+        self.pending.drain(..used);
+        text
+    }
+
+    /// The text of the bytes that wait, at the end of the output.
+    fn finish(&mut self) -> String {
+        let text = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        text
+    }
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::{status_value, text_in_limit, End, Ended, Mode, Utf8Parts, Watch};
+    use crate::variables::MAX_STRING_LENGTH;
+    use std::fs::File;
+    use std::io::{self, Read};
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::time::{Duration, Instant};
+
+    /// The longest wait for the next check of the child, the time limit
+    /// and the stop request, in milliseconds.
+    const POLL_STEP_MS: libc::c_int = 10;
+
+    /// The longest wait, after the child ends, for the 2 pipes to close. A
+    /// process that left the process group can keep a pipe open.
+    const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+    /// The most reads of one pipe between 2 checks, so that a fast command
+    /// does not delay the checks.
+    const READS_EACH_STEP: usize = 16;
+
+    /// An output pipe of the child, with no block. None after it closes.
+    struct Pipe(Option<File>);
+
+    impl Pipe {
+        fn new(pipe: Option<impl Into<OwnedFd>>) -> io::Result<Self> {
+            let Some(pipe) = pipe else {
+                return Ok(Self(None));
+            };
+            let file = File::from(pipe.into());
+            let fd = file.as_raw_fd();
+            // SAFETY: fcntl on a descriptor that this function owns
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(Some(file)))
+        }
+
+        fn is_closed(&self) -> bool {
+            self.0.is_none()
+        }
+
+        /// Read the bytes that wait, and give each part to `take`.
+        fn read(&mut self, buffer: &mut [u8], take: &mut dyn FnMut(&[u8])) -> io::Result<()> {
+            for _ in 0..READS_EACH_STEP {
+                let Some(file) = self.0.as_mut() else {
+                    return Ok(());
+                };
+                match file.read(buffer) {
+                    Ok(0) => self.0 = None,
+                    Ok(count) => take(&buffer[..count]),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Wait a maximum of one step for a pipe to have bytes or to close.
+    fn wait_for_pipes(pipes: [&Pipe; 2]) {
+        let mut fds: Vec<libc::pollfd> = pipes
+            .iter()
+            .filter_map(|pipe| pipe.0.as_ref())
+            .map(|file| libc::pollfd {
+                fd: file.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        if fds.is_empty() {
+            std::thread::sleep(Duration::from_millis(POLL_STEP_MS as u64));
+            return;
+        }
+        // SAFETY: the array has `fds.len()` items, and each descriptor is open
+        unsafe {
+            libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, POLL_STEP_MS);
+        }
+    }
+
+    /// Stop each process of the process group of the child.
+    fn stop_group(child: &Child) {
+        if let Ok(group) = libc::pid_t::try_from(child.id()) {
+            // SAFETY: kill has no memory effects. A negative pid is the group.
+            unsafe {
+                libc::kill(-group, libc::SIGKILL);
+            }
+        }
+    }
+
+    pub(super) fn run(
+        mut command: Command,
+        limit: Duration,
+        mode: Mode,
+        watch: &mut dyn Watch,
+    ) -> io::Result<Ended> {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let mut child = command.spawn()?;
+        let result = watch_child(&mut child, limit, mode, watch);
+        if result.is_err() {
+            // No process of the command stays after an error
+            stop_group(&child);
+            let _ = child.wait();
+        }
+        result
+    }
+
+    /// Read the output of the child until it ends, or stop it.
+    fn watch_child(
+        child: &mut Child,
+        limit: Duration,
+        mode: Mode,
+        watch: &mut dyn Watch,
+    ) -> io::Result<Ended> {
+        let mut out = Pipe::new(child.stdout.take())?;
+        let mut err = Pipe::new(child.stderr.take())?;
+        let mut buffer = [0u8; 8192];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut parts = Utf8Parts::default();
+        let start = Instant::now();
+        let mut end = End::Exited;
+        // The status of the child, and the time limit for the pipes to close
+        let mut exited: Option<(ExitStatus, Instant)> = None;
+
+        loop {
+            wait_for_pipes([&out, &err]);
+            out.read(&mut buffer, &mut |bytes| match mode {
+                // One byte more than the limit is sufficient to know
+                Mode::Collect => {
+                    let room = (MAX_STRING_LENGTH + 1).saturating_sub(stdout.len());
+                    stdout.extend_from_slice(&bytes[..bytes.len().min(room)]);
+                }
+                Mode::Stream => watch.output(&parts.decode(bytes)),
+            })?;
+            err.read(&mut buffer, &mut |bytes| {
+                let room = MAX_STRING_LENGTH.saturating_sub(stderr.len());
+                stderr.extend_from_slice(&bytes[..bytes.len().min(room)]);
+            })?;
+
+            if let Some((_, close_by)) = exited {
+                if (out.is_closed() && err.is_closed()) || Instant::now() >= close_by {
+                    break;
+                }
+                continue;
+            }
+            if mode == Mode::Collect && stdout.len() > MAX_STRING_LENGTH {
+                end = End::TooLong;
+            } else if let Some(status) = child.try_wait()? {
+                // Stop the background jobs, so that their pipes close
+                stop_group(child);
+                exited = Some((status, Instant::now() + CLOSE_WAIT));
+                continue;
+            } else if start.elapsed() >= limit {
+                end = End::TimeLimit;
+            } else if watch.stop() {
+                end = End::Stopped;
+            } else {
+                continue;
+            }
+            stop_group(child);
+            exited = Some((child.wait()?, Instant::now()));
+            break;
+        }
+
+        if mode == Mode::Stream {
+            let rest = parts.finish();
+            if !rest.is_empty() {
+                watch.output(&rest);
+            }
+        }
+        let status = exited.map_or(-1, |(status, _)| status_value(status));
+        // The limit is for the text: each byte that is not UTF-8 is 3 bytes of it
+        let stdout = String::from_utf8_lossy(&stdout).into_owned();
+        if end == End::Exited && stdout.len() > MAX_STRING_LENGTH {
+            end = End::TooLong;
+        }
+        Ok(Ended {
+            end,
+            status,
+            stdout,
+            stderr: text_in_limit(&stderr),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Utf8Parts;
+
+    #[test]
+    fn a_character_cut_between_2_parts_waits_for_the_second_part() {
+        let mut parts = Utf8Parts::default();
+        assert_eq!(parts.decode(b"a\xc3"), "a");
+        assert_eq!(parts.decode(b"\xa9b"), "\u{e9}b");
+        assert_eq!(parts.finish(), "");
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_changes_to_the_replacement_character() {
+        let mut parts = Utf8Parts::default();
+        assert_eq!(parts.decode(b"a\xffb"), "a\u{FFFD}b");
+        assert_eq!(parts.decode(b"\xe2\x82"), "");
+        assert_eq!(parts.finish(), "\u{FFFD}");
+    }
 }
