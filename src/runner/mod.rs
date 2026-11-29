@@ -1039,6 +1039,11 @@ fn run_lines(
             }
             Err(error) => error,
         };
+        // After a Quit in a wait for a key, the rest of the statement ran
+        // with no key. Its error is not real: stop with no error (issue #226)
+        if executor.take_interrupt() == Some(Interrupt::Quit) {
+            return Ok(RunOutcome::Quit);
+        }
         let step_line = match &error {
             StepError::RuntimeAt(_, line) => *line,
             _ => line_number,
