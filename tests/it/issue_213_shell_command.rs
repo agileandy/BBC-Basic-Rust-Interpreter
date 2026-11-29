@@ -502,6 +502,87 @@ fn test_a_carriage_return_before_the_final_new_line_is_removed() {
     assert_eq!(values, ["1", "1"]);
 }
 
+// ---------------------------------------------------------------- review K9 to K12
+
+#[test]
+fn test_the_string_limit_applies_after_the_final_new_line_is_removed() {
+    for ending in ["echo", "printf '\\r\\n'"] {
+        let line =
+            format!("10 PRINT LEN(SHELL$(\"head -c 65535 /dev/zero | tr '\\0' x; {ending}\"))");
+        let (result, output) = run_allowed(&[&line]);
+        assert_eq!(result, Ok(()), "{ending}");
+        assert_eq!(output.trim(), "65535", "{ending}");
+    }
+    let (result, _) =
+        run_allowed(&["10 PRINT LEN(SHELL$(\"head -c 65536 /dev/zero | tr '\\0' x; echo\"))"]);
+    assert_eq!(result, error_at_10("String too long"));
+}
+
+#[test]
+fn test_shell_statement_drops_the_control_bytes_but_not_cr_lf_and_tab() {
+    let (result, output) =
+        run_allowed(&["10 SHELL \"printf 'a\\033[31mb\\014c\\026d\\te\\177f\\r\\n'\""]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "a[31mbcd\tef\r\n");
+}
+
+#[test]
+fn test_shell_function_keeps_the_control_bytes() {
+    let (result, output) = run_allowed(&["10 PRINT LEN(SHELL$(\"printf '\\033\\014\\026'\"))"]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output.trim(), "3");
+}
+
+#[test]
+fn test_ctrl_c_at_the_prompt_stops_the_command_and_not_the_interpreter() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bbc-basic-interpreter"))
+        .arg("--allow-shell")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("binary starts");
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let reader = thread::spawn(move || {
+        let mut output = String::new();
+        let _ = stdout.read_to_string(&mut output);
+        output
+    });
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    // A duration that no other test uses, so that pgrep finds only this one
+    stdin
+        .write_all(b"SHELL \"sleep 213.9\"\n")
+        .expect("input is written");
+    thread::sleep(Duration::from_millis(700));
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    stdin
+        .write_all(b"PRINT \"still here\"\nEXIT\n")
+        .expect("input is written");
+    drop(stdin);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().expect("child status").is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("interpreter did not stop within 10 seconds");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let output = reader.join().expect("reader thread completes");
+    assert!(output.contains("Escape"), "{output}");
+    assert!(output.contains("still here"), "{output}");
+    let found = Command::new("pgrep")
+        .args(["-f", "sleep 213.9"])
+        .output()
+        .expect("pgrep runs");
+    assert!(found.stdout.is_empty(), "no child is left");
+}
+
 // ---------------------------------------------------------------- old names
 
 #[test]

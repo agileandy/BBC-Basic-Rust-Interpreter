@@ -9,7 +9,7 @@ use super::Executor;
 use crate::error::{BBCBasicError, Result};
 use crate::executor::Interrupt;
 use crate::parser::Expression;
-use crate::shell::{self, End, Mode, Watch};
+use crate::shell::{self, CtrlC, End, Mode, Watch};
 use std::time::Duration;
 
 /// The permission and the values of the last command.
@@ -36,15 +36,11 @@ impl Default for ShellState {
     }
 }
 
-/// The text with one final new line ("\n" or "\r\n") removed.
-fn without_final_new_line(mut text: String) -> String {
-    if text.ends_with('\n') {
-        text.pop();
-        if text.ends_with('\r') {
-            text.pop();
-        }
-    }
-    text
+/// True for a control character that the SHELL statement does not show:
+/// each one other than CR, LF and TAB. On the screen, ESC, VDU 12, VDU 22
+/// and the others change the screen.
+fn is_hidden_control(c: char) -> bool {
+    c.is_ascii_control() && !matches!(c, '\r' | '\n' | '\t')
 }
 
 /// The watch of a command of the executor: the stop check of the run loop,
@@ -53,16 +49,24 @@ struct ExecutorWatch<'a> {
     executor: &'a mut Executor,
     /// The interrupt that stopped the command
     interrupt: Option<Interrupt>,
+    /// Ctrl-C at the prompt, which has no console
+    ctrl_c: Option<CtrlC>,
 }
 
 impl Watch for ExecutorWatch<'_> {
+    /// The stop check of the console, or Ctrl-C at the prompt as Escape.
     fn stop(&mut self) -> bool {
         self.interrupt = self.executor.take_interrupt();
+        if self.ctrl_c.as_ref().is_some_and(CtrlC::take) {
+            self.interrupt = Some(Interrupt::Escape);
+        }
         self.interrupt.is_some()
     }
 
-    /// Show the text. A line feed starts a new line at column 0.
+    /// Show the text with no hidden control characters. A line feed starts
+    /// a new line at column 0.
     fn output(&mut self, text: &str) {
+        let text: String = text.chars().filter(|&c| !is_hidden_control(c)).collect();
         let mut lines = text.split('\n');
         if let Some(first) = lines.next() {
             self.executor.print_output(first);
@@ -132,7 +136,6 @@ impl Executor {
         };
         let command = self.eval_string(command)?;
         self.run_shell(&command, Mode::Collect)
-            .map(without_final_new_line)
     }
 
     /// SHELL command$: show the standard output on the screen as it comes,
@@ -150,12 +153,18 @@ impl Executor {
     fn run_shell(&mut self, command: &str, mode: Mode) -> Result<String> {
         self.check_shell()?;
         let limit = self.shell.limit;
+        // The prompt has no console: Ctrl-C must stop the command, not the
+        // interpreter
+        let ctrl_c = self.console.0.is_none().then(CtrlC::catch);
         let mut watch = ExecutorWatch {
             executor: self,
             interrupt: None,
+            ctrl_c,
         };
         let ended = shell::run(shell::sh(command), limit, mode, &mut watch);
         let interrupt = watch.interrupt;
+        // The old action of SIGINT comes back here
+        drop(watch);
         let ended = match ended {
             Ok(ended) => ended,
             // The shell did not start: the status of sh for a missing command
@@ -166,7 +175,7 @@ impl Executor {
             }
         };
         self.shell.status = ended.status;
-        self.shell.error = without_final_new_line(ended.stderr);
+        self.shell.error = ended.stderr;
         match ended.end {
             End::Exited => Ok(ended.stdout),
             End::TimeLimit => Err(BBCBasicError::ShellTimeLimit),

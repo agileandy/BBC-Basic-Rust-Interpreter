@@ -48,11 +48,11 @@ pub struct Ended {
     pub end: End,
     /// The exit status, or the signal number plus 128 for a stopped child
     pub status: i32,
-    /// The standard output (empty in `Mode::Stream`). Bytes that are not
-    /// UTF-8 change to U+FFFD.
+    /// The standard output with one final new line removed (empty in
+    /// `Mode::Stream`). Bytes that are not UTF-8 change to U+FFFD.
     pub stdout: String,
-    /// The standard error, cut at the string limit. Bytes that are not
-    /// UTF-8 change to U+FFFD.
+    /// The standard error with one final new line removed, cut at the
+    /// string limit. Bytes that are not UTF-8 change to U+FFFD.
     pub stderr: String,
 }
 
@@ -107,6 +107,91 @@ pub fn run(
     ))
 }
 
+/// Ctrl-C while a command runs at the prompt, which has no console. The
+/// child has its own process group, so the terminal does not send SIGINT to
+/// it. While a `CtrlC` exists, SIGINT sets a flag and does not end the
+/// interpreter, so that the watch can stop the command. The last drop puts
+/// back the old action of SIGINT.
+pub struct CtrlC {
+    _private: (),
+}
+
+#[cfg(unix)]
+mod ctrl_c {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, PoisonError};
+
+    /// Set by the SIGINT handler
+    pub(super) static SEEN: AtomicBool = AtomicBool::new(false);
+
+    /// The count of `CtrlC` values, and the action of SIGINT before the first
+    static ACTIVE: Mutex<(usize, Option<libc::sigaction>)> = Mutex::new((0, None));
+
+    extern "C" fn on_sigint(_signal: libc::c_int) {
+        SEEN.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn catch() {
+        let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        if active.0 == 0 {
+            SEEN.store(false, Ordering::SeqCst);
+            // SAFETY: all-zero sigaction values are valid. The handler only
+            // stores to an atomic, which is safe in a signal handler.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                libc::sigemptyset(&mut action.sa_mask);
+                let mut old: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(libc::SIGINT, &action, &mut old) == 0 {
+                    active.1 = Some(old);
+                }
+            }
+        }
+        active.0 += 1;
+    }
+
+    pub(super) fn release() {
+        let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        active.0 = active.0.saturating_sub(1);
+        if active.0 == 0 {
+            if let Some(old) = active.1.take() {
+                // SAFETY: `old` is the action that sigaction gave
+                unsafe {
+                    libc::sigaction(libc::SIGINT, &old, std::ptr::null_mut());
+                }
+            }
+        }
+    }
+}
+
+impl CtrlC {
+    /// Catch SIGINT until the drop.
+    pub fn catch() -> Self {
+        #[cfg(unix)]
+        ctrl_c::catch();
+        Self { _private: () }
+    }
+
+    /// True if a SIGINT came after the last call. This call clears it.
+    pub fn take(&self) -> bool {
+        #[cfg(unix)]
+        {
+            ctrl_c::SEEN.swap(false, std::sync::atomic::Ordering::SeqCst)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+}
+
+impl Drop for CtrlC {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        ctrl_c::release();
+    }
+}
+
 /// The exit status, or the signal number plus 128.
 fn status_value(status: ExitStatus) -> i32 {
     if let Some(code) = status.code() {
@@ -122,9 +207,21 @@ fn status_value(status: ExitStatus) -> i32 {
     -1
 }
 
-/// The text of the bytes, cut at the string limit on a character boundary.
+/// The text with one final new line ("\n" or "\r\n") removed.
+fn without_final_new_line(mut text: String) -> String {
+    if text.ends_with('\n') {
+        text.pop();
+        if text.ends_with('\r') {
+            text.pop();
+        }
+    }
+    text
+}
+
+/// The text of the bytes with one final new line removed, cut at the
+/// string limit on a character boundary.
 fn text_in_limit(bytes: &[u8]) -> String {
-    let mut text = String::from_utf8_lossy(bytes).into_owned();
+    let mut text = without_final_new_line(String::from_utf8_lossy(bytes).into_owned());
     if text.len() > MAX_STRING_LENGTH {
         let mut cut = MAX_STRING_LENGTH;
         while !text.is_char_boundary(cut) {
@@ -187,7 +284,9 @@ impl Utf8Parts {
 
 #[cfg(unix)]
 mod unix {
-    use super::{status_value, text_in_limit, End, Ended, Mode, Utf8Parts, Watch};
+    use super::{
+        status_value, text_in_limit, without_final_new_line, End, Ended, Mode, Utf8Parts, Watch,
+    };
     use crate::variables::MAX_STRING_LENGTH;
     use std::fs::File;
     use std::io::{self, Read};
@@ -207,6 +306,31 @@ mod unix {
     /// The most reads of one pipe between 2 checks, so that a fast command
     /// does not delay the checks.
     const READS_EACH_STEP: usize = 16;
+
+    /// The most bytes of an output to keep: the string limit and a final
+    /// "\r\n", which does not count.
+    const KEEP_LIMIT: usize = MAX_STRING_LENGTH + 2;
+
+    /// True if the child ended. The child stays a zombie (it is not
+    /// reaped), so that its process number, which is also the number of its
+    /// process group, cannot go to a new process before `stop_group`.
+    pub(super) fn has_exited(child: &Child) -> io::Result<bool> {
+        let pid = libc::id_t::from(child.id());
+        // SAFETY: an all-zero siginfo_t is valid. waitid writes only to it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        loop {
+            // SAFETY: `info` is a valid siginfo_t for the call to write
+            if unsafe { libc::waitid(libc::P_PID, pid, &mut info, flags) } == 0 {
+                // With WNOHANG and no change, the structure stays zero
+                return Ok(info.si_signo == libc::SIGCHLD);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
 
     /// An output pipe of the child, with no block. None after it closes.
     struct Pipe(Option<File>);
@@ -322,15 +446,16 @@ mod unix {
         loop {
             wait_for_pipes([&out, &err]);
             out.read(&mut buffer, &mut |bytes| match mode {
-                // One byte more than the limit is sufficient to know
+                // The final new line (2 bytes) does not count. One byte more
+                // than that is sufficient to know.
                 Mode::Collect => {
-                    let room = (MAX_STRING_LENGTH + 1).saturating_sub(stdout.len());
+                    let room = (KEEP_LIMIT + 1).saturating_sub(stdout.len());
                     stdout.extend_from_slice(&bytes[..bytes.len().min(room)]);
                 }
                 Mode::Stream => watch.output(&parts.decode(bytes)),
             })?;
             err.read(&mut buffer, &mut |bytes| {
-                let room = MAX_STRING_LENGTH.saturating_sub(stderr.len());
+                let room = KEEP_LIMIT.saturating_sub(stderr.len());
                 stderr.extend_from_slice(&bytes[..bytes.len().min(room)]);
             })?;
 
@@ -340,12 +465,14 @@ mod unix {
                 }
                 continue;
             }
-            if mode == Mode::Collect && stdout.len() > MAX_STRING_LENGTH {
+            if mode == Mode::Collect && stdout.len() > KEEP_LIMIT {
                 end = End::TooLong;
-            } else if let Some(status) = child.try_wait()? {
-                // Stop the background jobs, so that their pipes close
+            } else if has_exited(child)? {
+                // Stop the background jobs, so that their pipes close. The
+                // child is not reaped yet, so the group number is still its
+                // number.
                 stop_group(child);
-                exited = Some((status, Instant::now() + CLOSE_WAIT));
+                exited = Some((child.wait()?, Instant::now() + CLOSE_WAIT));
                 continue;
             } else if start.elapsed() >= limit {
                 end = End::TimeLimit;
@@ -366,8 +493,9 @@ mod unix {
             }
         }
         let status = exited.map_or(-1, |(status, _)| status_value(status));
-        // The limit is for the text: each byte that is not UTF-8 is 3 bytes of it
-        let stdout = String::from_utf8_lossy(&stdout).into_owned();
+        // The limit is for the text with no final new line: each byte that
+        // is not UTF-8 is 3 bytes of it
+        let stdout = without_final_new_line(String::from_utf8_lossy(&stdout).into_owned());
         if end == End::Exited && stdout.len() > MAX_STRING_LENGTH {
             end = End::TooLong;
         }
@@ -377,6 +505,31 @@ mod unix {
             stdout,
             stderr: text_in_limit(&stderr),
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::unix::has_exited;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_exit_check_does_not_reap_the_child() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 0.2"])
+            .spawn()
+            .expect("sh starts");
+        assert!(!has_exited(&child).expect("waitid works"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !has_exited(&child).expect("waitid works") {
+            assert!(Instant::now() < deadline, "the child ends");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // A zombie still has its process number: signal 0 finds it
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+        assert!(child.wait().expect("reap").success());
     }
 }
 
