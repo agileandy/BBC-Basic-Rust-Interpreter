@@ -492,6 +492,9 @@ pub enum Statement {
     MakeDirectory { path: Expression },
     /// RMDIR statement - remove one empty directory (extension, not BBC BASIC)
     RemoveDirectory { path: Expression },
+    /// SHELL command$ - run a host command and show its output (extension,
+    /// issue #213). It needs the permission --allow-shell.
+    Shell { command: Expression },
     /// LISTADD l, value - add an element at the end of a list (extension, issue #139)
     ListAdd { list: Expression, value: Expression },
     /// LISTSET l, i, value - change the element at an index (extension)
@@ -999,6 +1002,12 @@ pub fn parse_statement(line: &TokenizedLine) -> Result<Statement> {
                 Err(_) if matches!(&tokens[0], Token::Identifier(name) if name == "RMDIR") => {
                     Ok(Statement::RemoveDirectory {
                         path: parse_expression(&tokens[1..])?,
+                    })
+                }
+                // SHELL command$ uses the same rule as MKDIR (issue #213)
+                Err(_) if matches!(&tokens[0], Token::Identifier(name) if name == "SHELL") => {
+                    Ok(Statement::Shell {
+                        command: parse_expression(&tokens[1..])?,
                     })
                 }
                 // The list statements (issue #139) and the map statements

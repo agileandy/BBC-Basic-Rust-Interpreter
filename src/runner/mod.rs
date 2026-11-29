@@ -1753,6 +1753,10 @@ fn error_number(error: &BBCBasicError) -> i32 {
         BBCBasicError::BadLibrary(_) => 158,
         // Bad note is an extension error. BBC BASIC does not use ERR 159 (issue #211).
         BBCBasicError::BadNote(_) => 159,
+        // The shell errors are extension errors. BBC BASIC does not use ERR 160
+        // and ERR 161 (issue #213).
+        BBCBasicError::ShellNotPermitted => 160,
+        BBCBasicError::ShellTimeLimit => 161,
         // The number that the statement ERROR gives (issue #201)
         BBCBasicError::UserError { number, .. } => i32::from(*number),
         _ => 255,

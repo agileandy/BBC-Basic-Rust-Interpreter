@@ -33,27 +33,35 @@ use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 
 /// The usage line for an argument that is not known.
-pub const USAGE: &str = "Usage: bbc-basic-interpreter [--no-sound] [--ide [file]]";
+pub const USAGE: &str = "Usage: bbc-basic-interpreter [--no-sound] [--allow-shell] [--ide [file]]";
 
-/// The start mode and the sound flag, from the arguments.
+/// The start mode, the sound flag and the shell permission, from the
+/// arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub start: Start,
     /// `--no-sound`: open no audio device
     pub no_sound: bool,
+    /// `--allow-shell`: permit a program to run a host command (issue #213)
+    pub allow_shell: bool,
 }
 
-/// Read the arguments after the binary name. `--no-sound` can be at any
-/// position, one time. The other arguments go to `parse_args`.
+/// Read the arguments after the binary name. `--no-sound` and
+/// `--allow-shell` can be at any position, one time each. The other
+/// arguments go to `parse_args`.
 pub fn parse_options(args: impl IntoIterator<Item = String>) -> Result<Options, &'static str> {
-    let (flags, rest): (Vec<String>, Vec<String>) =
-        args.into_iter().partition(|a| a == "--no-sound");
-    if flags.len() > 1 {
+    let (flags, rest): (Vec<String>, Vec<String>) = args
+        .into_iter()
+        .partition(|a| a == "--no-sound" || a == "--allow-shell");
+    let count = |flag: &str| flags.iter().filter(|a| *a == flag).count();
+    let (no_sound, allow_shell) = (count("--no-sound"), count("--allow-shell"));
+    if no_sound > 1 || allow_shell > 1 {
         return Err(USAGE);
     }
     Ok(Options {
         start: parse_args(rest)?,
-        no_sound: flags.len() == 1,
+        no_sound: no_sound == 1,
+        allow_shell: allow_shell == 1,
     })
 }
 
@@ -524,13 +532,16 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Start the IDE. Give the exit code of the process.
-pub fn main(file_name: Option<String>) -> i32 {
+/// Start the IDE. With `allow_shell`, a program can run a host command
+/// (issue #213). Give the exit code of the process.
+pub fn main(file_name: Option<String>, allow_shell: bool) -> i32 {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         eprintln!("The IDE needs a terminal");
         return 2;
     }
-    let result = run(App::new(file_name));
+    let mut app = App::new(file_name);
+    app.run.set_allow_shell(allow_shell);
+    let result = run(app);
     match result {
         Ok(()) => 0,
         Err(e) => {

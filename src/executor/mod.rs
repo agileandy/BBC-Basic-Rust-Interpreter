@@ -8,6 +8,7 @@ mod console;
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) mod key_input;
 mod matrix;
+mod shell;
 mod sound;
 mod structures;
 mod vdu;
@@ -781,6 +782,8 @@ pub struct Executor {
     console: console::ConsoleSlot,
     // The sound engine and its output, from the first SOUND (issue #208)
     sound: sound::SoundSlot,
+    // The shell permission and the values of the last command (issue #213)
+    shell: shell::ShellState,
 }
 
 impl Executor {
@@ -833,6 +836,7 @@ impl Executor {
             collections: CollectionStore::new(),
             console: console::ConsoleSlot::default(),
             sound: sound::SoundSlot::default(),
+            shell: shell::ShellState::default(),
         }
     }
 
@@ -1024,6 +1028,7 @@ impl Executor {
             Statement::RemoveDirectory { path } => {
                 crate::filesystem::remove_directory(&self.eval_string(path)?)
             }
+            Statement::Shell { command } => self.execute_shell(command),
             Statement::ListAdd { list, value } => {
                 let list = self.eval_integer(list)?;
                 let value = self.eval_list_element(value)?;
@@ -2876,6 +2881,7 @@ impl Executor {
             Expression::Integer(val) => Ok(*val),
             Expression::Real(val) => real_to_integer(*val),
             Expression::Member(path) => self.member_integer(path),
+            Expression::Variable(name) if self.is_shell_status(name) => self.shell_status(),
             Expression::Variable(name) if self.is_new_list_call(name) => self.new_collection(name),
             Expression::ArrayAccess { name, indices } if self.is_list_call(name) => {
                 real_to_integer(self.eval_list_function(name, indices)?)
@@ -3099,6 +3105,9 @@ impl Executor {
             Expression::Integer(val) => Ok(*val as f64),
             Expression::Real(val) => Ok(*val),
             Expression::Member(path) => self.member_real(path),
+            Expression::Variable(name) if self.is_shell_status(name) => {
+                self.shell_status().map(f64::from)
+            }
             Expression::Variable(name) if self.is_new_list_call(name) => {
                 self.new_collection(name).map(f64::from)
             }
@@ -3382,6 +3391,11 @@ impl Executor {
                     .map(|elapsed| elapsed.as_secs())
                     .unwrap_or(0);
                 Ok(format_time_string(seconds))
+            }
+            // SHELLERROR$ and SHELL$(command$) are extensions (issue #213)
+            Expression::Variable(name) if self.is_shell_error(name) => self.shell_error(),
+            Expression::ArrayAccess { name, indices } if self.is_shell_call(name) => {
+                self.eval_shell_function(indices)
             }
             // REPORT$ is an extension. A variable named REPORT$ keeps its old meaning.
             Expression::Variable(name)
