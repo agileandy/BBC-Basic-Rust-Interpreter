@@ -1527,13 +1527,16 @@ impl Executor {
         }
     }
 
-    /// Read one key from the console, and give the error Escape if an
-    /// interrupt stopped the read.
+    /// Read one key from the console. An Escape gives the error Escape. A
+    /// Quit gives no key, as at the end of input, and stays pending, so the
+    /// run loop stops before the next statement (issue #221). The statement
+    /// can keep the value of no key, but the program does not see it.
     fn console_key(&mut self, limit: Option<Duration>) -> Option<Result<Option<char>>> {
         let console = self.console.0.as_mut()?;
         let key = console.read_key(limit);
         Some(match console.interrupt() {
-            Some(_) => Err(BBCBasicError::Escape),
+            Some(Interrupt::Escape) => Err(BBCBasicError::Escape),
+            Some(Interrupt::Quit) => Ok(None),
             None => Ok(key),
         })
     }
@@ -1577,7 +1580,7 @@ impl Executor {
 
     /// Take the next key from the queue. If the queue is empty, read one key
     /// from the console or stdin. Give None at the end of input. An
-    /// interrupt of the console read gives the error Escape.
+    /// Escape of the console read gives the error Escape.
     fn next_key(&mut self) -> Result<Option<char>> {
         if let Some(key) = self.key_queue.pop_front() {
             return Ok(Some(key));
@@ -1598,7 +1601,7 @@ impl Executor {
     /// Take the next key from the queue with no wait. If the queue is empty,
     /// wait for a maximum of `limit` for one key from the console or stdin.
     /// Give None if no key comes in that time or at the end of input. An
-    /// interrupt of the console read gives the error Escape.
+    /// Escape of the console read gives the error Escape.
     fn next_key_within(&mut self, limit: Duration) -> Result<Option<char>> {
         if let Some(key) = self.key_queue.pop_front() {
             return Ok(Some(key));
@@ -2118,8 +2121,10 @@ impl Executor {
     /// Take the next INPUT reply from the queue. If the queue is empty, read stdin.
     /// A read error or the end of input gives an empty reply. A queued reply
     /// adds a new line to the output, as the Enter key does on a screen.
-    /// A console reads the reply, if there is one. An interrupt of the
-    /// console read gives the error Escape.
+    /// A console reads the reply, if there is one. An Escape of the console
+    /// read gives the error Escape. A Quit gives an empty reply and stays
+    /// pending, so the run loop stops before the next statement (issue
+    /// #221). INPUT can keep the empty reply, but the program does not see it.
     fn next_input_reply(&mut self) -> Result<String> {
         if let Some(reply) = self.input_queue.pop_front() {
             self.print_new_line();
@@ -2129,8 +2134,8 @@ impl Executor {
             let reply = console.read_line();
             return match (reply, console.interrupt()) {
                 (Some(reply), None) => Ok(reply),
-                (None, None) => Ok(String::new()),
-                (_, Some(_)) => Err(BBCBasicError::Escape),
+                (None, None) | (_, Some(Interrupt::Quit)) => Ok(String::new()),
+                (_, Some(Interrupt::Escape)) => Err(BBCBasicError::Escape),
             };
         }
         #[cfg(test)]
