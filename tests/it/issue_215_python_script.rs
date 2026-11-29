@@ -80,7 +80,21 @@ fn run_allowed(source: &[&str]) -> (Result<(), String>, String) {
 /// Run the binary with the arguments and the environment variables, write
 /// the input, and give stdout. Kill the binary after 10 seconds.
 fn run_binary_with(args: &[&str], env: &[(&str, &str)], input: &str) -> String {
+    run_binary_in(None, args, env, input)
+}
+
+/// Do `run_binary_with` with `dir` (if there is one) as the current
+/// directory of the binary.
+fn run_binary_in(
+    dir: Option<&std::path::Path>,
+    args: &[&str],
+    env: &[(&str, &str)],
+    input: &str,
+) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_bbc-basic-interpreter"));
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
     command
         .args(args)
         .stdin(Stdio::piped())
@@ -358,5 +372,91 @@ fn test_python_that_cannot_start_gives_an_error_that_says_so() {
     assert!(
         output.contains("Python error: cannot start /nonexistent/bbc_issue_215_python"),
         "{output}"
+    );
+}
+
+// ---------------------------------------------------------------- review P1 to P5
+
+#[test]
+fn test_a_missing_script_sets_shellstatus_and_shellerror() {
+    if !has_python("missing_status") {
+        return;
+    }
+    let before = script("missing_status", "import sys\nsys.stderr.write('old')\n");
+    let missing = std::env::temp_dir().join(format!(
+        "bbc_issue_215_missing_status_none_{}.py",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&missing);
+    let first = format!("20 A$ = PYTHON$(\"{}\", \"\")", before.display());
+    let second = format!("30 A$ = PYTHON$(\"{}\", \"\")", missing.display());
+    let (result, output) = run_allowed(&[
+        "10 ON ERROR PRINT STR$(SHELLSTATUS); \" \"; SHELLERROR$ : END",
+        &first,
+        &second,
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "2 No such file or directory (os error 2)\n");
+}
+
+#[test]
+fn test_a_script_path_that_starts_with_a_minus_is_not_an_option() {
+    if !has_python("minus") {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("bbc_issue_215_minus_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the directory is made");
+    std::fs::write(dir.join("-c"), "print('ran the file')\n").expect("the script is written");
+    let output = run_binary_in(
+        Some(&dir),
+        &["--allow-shell"],
+        &[],
+        "PRINT PYTHON$(\"-c\", \"\")\nEXIT\n",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(output.contains("ran the file"), "{output}");
+}
+
+#[test]
+fn test_an_empty_bbcbasic_python_uses_python3() {
+    if !has_python("empty_env") {
+        return;
+    }
+    let output = run_binary_with(
+        &["--allow-shell"],
+        &[("BBCBASIC_PYTHON", "")],
+        &example_input(),
+    );
+    assert!(output.contains("Mean: 5\n"), "{output}");
+}
+
+#[test]
+fn test_a_script_that_a_signal_stops_gives_the_signal() {
+    if !has_python("signal") {
+        return;
+    }
+    let path = script(
+        "signal",
+        "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n",
+    );
+    let line = format!("10 A$ = PYTHON$(\"{}\", \"\")", path.display());
+    let (result, _) = run_allowed(&[&line]);
+    assert_eq!(
+        result,
+        Err("Python error: stopped by signal 9 at line 10".to_string())
+    );
+}
+
+#[test]
+fn test_a_script_that_exits_with_130_gives_the_exit_status() {
+    if !has_python("exit_130") {
+        return;
+    }
+    let path = script("exit_130", "import sys\nsys.exit(130)\n");
+    let line = format!("10 A$ = PYTHON$(\"{}\", \"\")", path.display());
+    let (result, _) = run_allowed(&[&line]);
+    assert_eq!(
+        result,
+        Err("Python error: exit status 130 at line 10".to_string())
     );
 }

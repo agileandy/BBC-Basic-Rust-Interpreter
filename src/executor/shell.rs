@@ -227,18 +227,35 @@ impl Executor {
         };
         let script = self.eval_string(script)?;
         let input = self.eval_string(input)?;
-        if !Path::new(&script).exists() {
-            return Err(BBCBasicError::FileNotFound(script));
+        // No process starts for a script that is not there. The status is
+        // the status of python3 for a file that it cannot open.
+        if let Err(error) = std::fs::metadata(&script) {
+            self.shell.status = 2;
+            self.shell.error = error.to_string();
+            return Err(match error.kind() {
+                io::ErrorKind::NotFound => BBCBasicError::FileNotFound(script),
+                _ => BBCBasicError::PythonError(format!("{}: {}", script, error)),
+            });
         }
-        let program = std::env::var_os("BBCBASIC_PYTHON").unwrap_or_else(|| "python3".into());
+        let program = std::env::var_os("BBCBASIC_PYTHON")
+            .filter(|program| !program.is_empty())
+            .unwrap_or_else(|| "python3".into());
         let mut command = Command::new(&program);
-        command.arg(&script);
+        // python3 reads an argument that starts with "-" as an option
+        if script.starts_with('-') {
+            command.arg(Path::new(".").join(&script));
+        } else {
+            command.arg(&script);
+        }
         match self.run_command(command, Some(input.as_bytes()), Mode::Collect)? {
             Ran::Exited(ended) if ended.status == 0 => Ok(ended.stdout),
             Ran::Exited(ended) => {
                 let detail = match self.shell.error.lines().rev().find(|line| !line.is_empty()) {
                     Some(line) => line.to_string(),
-                    None => format!("exit status {}", ended.status),
+                    None => match ended.signal {
+                        Some(signal) => format!("stopped by signal {}", signal),
+                        None => format!("exit status {}", ended.status),
+                    },
                 };
                 Err(BBCBasicError::PythonError(detail))
             }

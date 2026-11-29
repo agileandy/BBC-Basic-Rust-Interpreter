@@ -51,6 +51,9 @@ pub struct Ended {
     pub end: End,
     /// The exit status, or the signal number plus 128 for a stopped child
     pub status: i32,
+    /// The signal that stopped the child, if a signal stopped it. A status
+    /// above 128 can also be a normal exit status.
+    pub signal: Option<i32>,
     /// The standard output with one final new line removed (empty in
     /// `Mode::Stream`). Bytes that are not UTF-8 change to U+FFFD.
     pub stdout: String,
@@ -98,6 +101,11 @@ pub fn run(
 
 /// Do `run`, and write `input` to the standard input of the command. The
 /// standard input closes after the last byte (issue #215).
+///
+/// A child that ends before it reads all of the input closes the pipe, and
+/// the write then expects the error EPIPE. This needs SIGPIPE ignored, or
+/// the signal ends the process. The Rust runtime ignores SIGPIPE in the
+/// binary. A host that embeds the library must also ignore SIGPIPE.
 #[cfg(unix)]
 pub fn run_with_input(
     command: Command,
@@ -604,6 +612,10 @@ mod unix {
             }
         }
         let status = exited.map_or(-1, |(status, _)| status_value(status));
+        let signal = exited.and_then(|(status, _)| {
+            use std::os::unix::process::ExitStatusExt;
+            status.signal()
+        });
         // The limit is for the text with no final new line: each byte that
         // is not UTF-8 is 3 bytes of it
         let stdout = without_final_new_line(String::from_utf8_lossy(&stdout).into_owned());
@@ -613,6 +625,7 @@ mod unix {
         Ok(Ended {
             end,
             status,
+            signal,
             stdout,
             stderr: text_in_limit(&stderr),
         })
