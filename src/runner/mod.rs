@@ -1767,7 +1767,8 @@ fn error_number(error: &BBCBasicError) -> i32 {
         // A refusal of the user is also no permission (issue #214)
         BBCBasicError::ShellRefused => 160,
         BBCBasicError::ShellTimeLimit => 161,
-        // ERR 162 is for issue #215 (Python)
+        // Python error is an extension error. BBC BASIC does not use ERR 162 (issue #215).
+        BBCBasicError::PythonError(_) => 162,
         BBCBasicError::ShellStopped => 163,
         // The number that the statement ERROR gives (issue #201)
         BBCBasicError::UserError { number, .. } => i32::from(*number),

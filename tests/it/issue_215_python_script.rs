@@ -1,0 +1,362 @@
+//! Issue #215: run a Python script from a program. `PYTHON$(script$,
+//! input$)` gives the input text to the script and gives back its output
+//! text. It works only with the permission `--allow-shell`.
+//!
+//! The tests that start Python print a skip note and pass when `python3` is
+//! not on the path.
+
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use bbc_basic_interpreter::executor::Executor;
+use bbc_basic_interpreter::program::ProgramStore;
+use bbc_basic_interpreter::runner::run_program;
+use bbc_basic_interpreter::tokenizer::tokenize;
+
+use crate::common::run_with_limit;
+
+const DENIED: &str = "Shell not permitted (start with --allow-shell)";
+
+/// True if `python3` starts. If not, print a skip note for the test.
+fn has_python(test: &str) -> bool {
+    let found = Command::new("python3")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !found {
+        eprintln!("skip {test}: python3 is not on the path");
+    }
+    found
+}
+
+/// Write a script with the text to a temporary file that is unique for the
+/// test, and give its path.
+fn script(test: &str, text: &str) -> PathBuf {
+    let path =
+        std::env::temp_dir().join(format!("bbc_issue_215_{}_{}.py", test, std::process::id()));
+    std::fs::write(&path, text).expect("the script is written");
+    path
+}
+
+/// Run the program on a thread with a time limit of 10 seconds. With
+/// `allow`, the executor has the shell permission. `limit` replaces the
+/// time limit of a command.
+fn run_program_with(
+    source: &[&str],
+    allow: bool,
+    limit: Option<Duration>,
+) -> (Result<(), String>, String) {
+    let lines: Vec<String> = source.iter().map(|line| line.to_string()).collect();
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut executor = Executor::new();
+        executor.set_allow_shell(allow);
+        if let Some(limit) = limit {
+            executor.set_shell_time_limit(limit);
+        }
+        let mut program = ProgramStore::new();
+        for line in &lines {
+            program.store_line(tokenize(line).expect("line tokenizes"));
+        }
+        let result = run_program(&mut executor, &mut program);
+        let _ = sender.send((result, executor.get_output().to_string()));
+    });
+    receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the program stops in 10 seconds")
+}
+
+/// Run the program with the shell permission.
+fn run_allowed(source: &[&str]) -> (Result<(), String>, String) {
+    run_program_with(source, true, None)
+}
+
+/// Run the binary with the arguments and the environment variables, write
+/// the input, and give stdout. Kill the binary after 10 seconds.
+fn run_binary_with(args: &[&str], env: &[(&str, &str)], input: &str) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bbc-basic-interpreter"));
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().expect("binary starts");
+    // Read stdout on a thread, so that a full pipe cannot block the child
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let reader = thread::spawn(move || {
+        let mut output = String::new();
+        let _ = stdout.read_to_string(&mut output);
+        output
+    });
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(input.as_bytes())
+        .expect("input is written");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().expect("child status").is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("interpreter did not stop within 10 seconds");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    reader.join().expect("reader thread completes")
+}
+
+// ---------------------------------------------------------------- permission
+
+#[test]
+fn test_python_with_no_permission_gives_err_160_and_runs_no_process() {
+    let marker = std::env::temp_dir().join(format!("bbc_issue_215_denied_{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let path = script(
+        "denied",
+        &format!("open({:?}, 'w').close()\n", marker.display().to_string()),
+    );
+    let line = format!(
+        "20 A$ = PYTHON$(\"{}\", \"\")",
+        path.display().to_string().replace('"', "\"\"")
+    );
+    let (result, output) =
+        run_with_limit(&["10 ON ERROR PRINT REPORT$; \" \"; STR$(ERR) : END", &line]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, format!("{DENIED} 160\n"));
+    thread::sleep(Duration::from_millis(200));
+    assert!(!marker.exists(), "no process ran");
+}
+
+// ---------------------------------------------------------------- input and output
+
+#[test]
+fn test_python_gives_the_input_to_the_script_and_gives_back_its_output() {
+    if !has_python("input_output") {
+        return;
+    }
+    let path = script(
+        "input_output",
+        "import sys\nprint(sys.stdin.read().upper())\n",
+    );
+    let line = format!("10 A$ = PYTHON$(\"{}\", \"abc def\")", path.display());
+    let (result, output) = run_allowed(&[&line, "20 PRINT \"[\" + A$ + \"]\""]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "[ABC DEF]\n");
+}
+
+#[test]
+fn test_python_json_round_trip_with_jsonget() {
+    if !has_python("json") {
+        return;
+    }
+    let path = script(
+        "json",
+        "import json, sys\n\
+         data = json.load(sys.stdin)\n\
+         json.dump({'total': sum(data['items']), 'name': data['name']}, sys.stdout)\n",
+    );
+    let line = format!("40 R$ = PYTHON$(\"{}\", J$)", path.display());
+    let (result, output) = run_allowed(&[
+        "10 J$ = JSONSET$(\"\", \"name\", \"box\")",
+        "20 J$ = JSONADD$(J$, \"items\", 3)",
+        "30 J$ = JSONADD$(J$, \"items\", 4)",
+        &line,
+        "50 PRINT JSONGET(R$, \"total\")",
+        "60 PRINT JSONGET$(R$, \"name\")",
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "         7\nbox\n");
+}
+
+#[test]
+fn test_python_gives_an_input_that_is_longer_than_a_pipe_buffer() {
+    if !has_python("long_input") {
+        return;
+    }
+    let path = script("long_input", "import sys\nprint(len(sys.stdin.read()))\n");
+    let line = format!("20 PRINT PYTHON$(\"{}\", A$)", path.display());
+    let (result, output) = run_allowed(&["10 A$ = STRING$(65535, \"x\")", &line]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "65535\n");
+}
+
+#[test]
+fn test_python_script_that_does_not_read_the_input_is_not_an_error() {
+    if !has_python("no_read") {
+        return;
+    }
+    let path = script("no_read", "print('done')\n");
+    let line = format!("20 PRINT PYTHON$(\"{}\", A$)", path.display());
+    let (result, output) = run_allowed(&["10 A$ = STRING$(65535, \"x\")", &line]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "done\n");
+}
+
+#[test]
+fn test_python_sets_shellstatus_and_shellerror() {
+    if !has_python("status") {
+        return;
+    }
+    let path = script(
+        "status",
+        "import sys\nsys.stderr.write('a note\\n')\nprint('ok')\n",
+    );
+    let line = format!("10 A$ = PYTHON$(\"{}\", \"\")", path.display());
+    let (result, output) = run_allowed(&[
+        &line,
+        "20 PRINT A$",
+        "30 PRINT SHELLSTATUS",
+        "40 PRINT SHELLERROR$",
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "ok\n         0\na note\n");
+}
+
+// ---------------------------------------------------------------- errors
+
+#[test]
+fn test_python_script_that_fails_gives_the_last_line_of_its_error_output() {
+    if !has_python("fails") {
+        return;
+    }
+    let path = script("fails", "raise ValueError('bad value')\n");
+    let line = format!("10 A$ = PYTHON$(\"{}\", \"\")", path.display());
+    let (result, _) = run_allowed(&[&line]);
+    assert_eq!(
+        result,
+        Err("Python error: ValueError: bad value at line 10".to_string())
+    );
+}
+
+#[test]
+fn test_python_script_that_fails_is_err_162_that_on_error_catches() {
+    if !has_python("fails_caught") {
+        return;
+    }
+    let path = script(
+        "fails_caught",
+        "import sys\nsys.stderr.write('first\\nsecond\\n')\nsys.exit(3)\n",
+    );
+    let line = format!("20 A$ = PYTHON$(\"{}\", \"\")", path.display());
+    let (result, output) = run_allowed(&[
+        "10 ON ERROR PRINT REPORT$; \" \"; STR$(ERR); \" \"; STR$(SHELLSTATUS) : END",
+        &line,
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "Python error: second 162 3\n");
+}
+
+#[test]
+fn test_python_script_that_fails_with_no_error_output_gives_the_exit_status() {
+    if !has_python("fails_silent") {
+        return;
+    }
+    let path = script("fails_silent", "import sys\nsys.exit(4)\n");
+    let line = format!("10 A$ = PYTHON$(\"{}\", \"\")", path.display());
+    let (result, _) = run_allowed(&[&line]);
+    assert_eq!(
+        result,
+        Err("Python error: exit status 4 at line 10".to_string())
+    );
+}
+
+#[test]
+fn test_python_script_that_is_not_there_gives_file_not_found() {
+    let path =
+        std::env::temp_dir().join(format!("bbc_issue_215_missing_{}.py", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let line = format!("10 A$ = PYTHON$(\"{}\", \"\")", path.display());
+    let (result, _) = run_allowed(&[&line]);
+    assert_eq!(
+        result,
+        Err(format!("File not found: {} at line 10", path.display()))
+    );
+}
+
+#[test]
+fn test_python_script_that_runs_too_long_stops_at_the_time_limit() {
+    if !has_python("time_limit") {
+        return;
+    }
+    let path = script("time_limit", "import time\ntime.sleep(30)\n");
+    let line = format!("10 A$ = PYTHON$(\"{}\", \"\")", path.display());
+    let start = Instant::now();
+    let (result, _) = run_program_with(&[&line], true, Some(Duration::from_millis(300)));
+    assert_eq!(result, Err("Shell time limit at line 10".to_string()));
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "the limit stopped it"
+    );
+}
+
+#[test]
+fn test_python_with_one_argument_is_a_syntax_error() {
+    let (result, _) = run_allowed(&["10 A$ = PYTHON$(\"a.py\")"]);
+    assert_eq!(
+        result,
+        Err("Syntax error at line 10: PYTHON$ requires 2 arguments".to_string())
+    );
+}
+
+// ---------------------------------------------------------------- old programs
+
+#[test]
+fn test_a_variable_and_an_array_named_python_still_work() {
+    let (result, output) = run_with_limit(&[
+        "10 PYTHON$ = \"snake\"",
+        "20 DIM PYTHON$(2)",
+        "30 PYTHON$(1) = \"one\"",
+        "40 PYTHON = 3",
+        "50 PRINT PYTHON$; \" \"; PYTHON$(1); \" \"; PYTHON",
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "snake one 3\n");
+}
+
+// ---------------------------------------------------------------- the binary
+
+/// The lines of the example program, then RUN and EXIT.
+fn example_input() -> String {
+    let source =
+        std::fs::read_to_string("examples/python_stats.bas").expect("the example is there");
+    format!("{source}RUN\nEXIT\n")
+}
+
+#[test]
+fn test_the_example_runs_in_the_binary_with_allow_shell() {
+    if !has_python("example") {
+        return;
+    }
+    let output = run_binary_with(&["--allow-shell"], &[], &example_input());
+    assert!(output.contains("Mean: 5\n"), "{output}");
+    assert!(output.contains("Standard deviation: 2\n"), "{output}");
+}
+
+#[test]
+fn test_the_example_with_no_allow_shell_gives_err_160() {
+    let output = run_binary_with(&[], &[], &example_input());
+    assert!(output.contains(DENIED), "{output}");
+}
+
+#[test]
+fn test_python_that_cannot_start_gives_an_error_that_says_so() {
+    let output = run_binary_with(
+        &["--allow-shell"],
+        &[("BBCBASIC_PYTHON", "/nonexistent/bbc_issue_215_python")],
+        &example_input(),
+    );
+    assert!(
+        output.contains("Python error: cannot start /nonexistent/bbc_issue_215_python"),
+        "{output}"
+    );
+}

@@ -5,7 +5,8 @@
 //! `run`, and no other path starts a process.
 //!
 //! The child gets the current directory and the environment of the
-//! interpreter. Its standard input is closed. The child starts a new session
+//! interpreter. Its standard input is closed, or (`run_with_input`) gets the
+//! input text and then closes. The child starts a new session
 //! with no controlling terminal, and its own process group, so that a stop
 //! ends each command of a pipeline and each background job. The poll loop reads the 2 output pipes with no block, so
 //! a full pipe does not stop the child, and no thread waits on a pipe.
@@ -92,7 +93,20 @@ pub fn run(
     mode: Mode,
     watch: &mut dyn Watch,
 ) -> io::Result<Ended> {
-    unix::run(command, limit, mode, watch)
+    unix::run(command, None, limit, mode, watch)
+}
+
+/// Do `run`, and write `input` to the standard input of the command. The
+/// standard input closes after the last byte (issue #215).
+#[cfg(unix)]
+pub fn run_with_input(
+    command: Command,
+    input: &[u8],
+    limit: Duration,
+    mode: Mode,
+    watch: &mut dyn Watch,
+) -> io::Result<Ended> {
+    unix::run(command, Some(input), limit, mode, watch)
 }
 
 /// The shell needs a Unix host: process groups and pipes with no block.
@@ -107,6 +121,18 @@ pub fn run(
         io::ErrorKind::Unsupported,
         "SHELL needs a Unix host",
     ))
+}
+
+/// The shell needs a Unix host: process groups and pipes with no block.
+#[cfg(not(unix))]
+pub fn run_with_input(
+    command: Command,
+    _input: &[u8],
+    limit: Duration,
+    mode: Mode,
+    watch: &mut dyn Watch,
+) -> io::Result<Ended> {
+    run(command, limit, mode, watch)
 }
 
 /// Ctrl-C while a command runs at the prompt, which has no console. The
@@ -291,7 +317,7 @@ mod unix {
     };
     use crate::variables::MAX_STRING_LENGTH;
     use std::fs::File;
-    use std::io::{self, Read};
+    use std::io::{self, Read, Write};
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, ExitStatus, Stdio};
@@ -390,14 +416,51 @@ mod unix {
         }
     }
 
-    /// Wait a maximum of one step for a pipe to have bytes or to close.
-    fn wait_for_pipes(pipes: [&Pipe; 2]) {
+    /// The standard input pipe of the child, with no block, and the bytes
+    /// that it did not write yet. The pipe closes after the last byte.
+    struct Input<'a> {
+        pipe: Pipe,
+        rest: &'a [u8],
+    }
+
+    impl Input<'_> {
+        /// Write the bytes that the pipe takes now. Close the pipe after the
+        /// last byte, or when the child closed its end: a child does not
+        /// have to read its input.
+        fn write(&mut self) -> io::Result<()> {
+            while let Some(file) = self.pipe.0.as_mut() {
+                if self.rest.is_empty() {
+                    self.pipe.0 = None;
+                    break;
+                }
+                match file.write(self.rest) {
+                    Ok(count) => self.rest = &self.rest[count..],
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                        self.pipe.0 = None;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Wait a maximum of one step for a pipe to have bytes or to close, or
+    /// for the input pipe to take bytes.
+    fn wait_for_pipes(pipes: [&Pipe; 2], input: Option<&Input>) {
+        let input = input
+            .and_then(|input| input.pipe.0.as_ref())
+            .map(|file| (file, libc::POLLOUT));
         let mut fds: Vec<libc::pollfd> = pipes
             .iter()
             .filter_map(|pipe| pipe.0.as_ref())
-            .map(|file| libc::pollfd {
+            .map(|file| (file, libc::POLLIN))
+            .chain(input)
+            .map(|(file, events)| libc::pollfd {
                 fd: file.as_raw_fd(),
-                events: libc::POLLIN,
+                events,
                 revents: 0,
             })
             .collect();
@@ -421,14 +484,20 @@ mod unix {
         }
     }
 
+    /// Run the command. With no `input`, the standard input is closed.
     pub(super) fn run(
         mut command: Command,
+        input: Option<&[u8]>,
         limit: Duration,
         mode: Mode,
         watch: &mut dyn Watch,
     ) -> io::Result<Ended> {
         command
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // A new session: a new process group (number = the child), and no
@@ -445,7 +514,7 @@ mod unix {
             });
         }
         let mut child = command.spawn()?;
-        let result = watch_child(&mut child, limit, mode, watch);
+        let result = watch_child(&mut child, input, limit, mode, watch);
         if result.is_err() {
             // No process of the command stays after an error
             stop_group(&child);
@@ -457,12 +526,20 @@ mod unix {
     /// Read the output of the child until it ends, or stop it.
     fn watch_child(
         child: &mut Child,
+        input: Option<&[u8]>,
         limit: Duration,
         mode: Mode,
         watch: &mut dyn Watch,
     ) -> io::Result<Ended> {
         let mut out = Pipe::new(child.stdout.take())?;
         let mut err = Pipe::new(child.stderr.take())?;
+        let mut input = match input {
+            Some(rest) => Some(Input {
+                pipe: Pipe::new(child.stdin.take())?,
+                rest,
+            }),
+            None => None,
+        };
         let mut buffer = [0u8; 8192];
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -473,7 +550,10 @@ mod unix {
         let mut exited: Option<(ExitStatus, Instant)> = None;
 
         loop {
-            wait_for_pipes([&out, &err]);
+            if let Some(input) = input.as_mut() {
+                input.write()?;
+            }
+            wait_for_pipes([&out, &err], input.as_ref());
             out.read(&mut buffer, &mut |bytes| match mode {
                 // The final new line (2 bytes) does not count. One byte more
                 // than that is sufficient to know.
