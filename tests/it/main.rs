@@ -204,3 +204,4 @@ mod issue_217_bad_program_number;
 mod issue_218_function_no_bracket;
 mod issue_216_sound_wait_quit;
 mod issue_219_output_buffer;
+mod issue_220_colon_only_line;
