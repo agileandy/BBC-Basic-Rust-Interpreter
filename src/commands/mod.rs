@@ -128,12 +128,6 @@ pub fn run_command(
         });
     }
 
-    // *CAT command (catalog files)
-    if let Some(directory) = cat_directory(input) {
-        catalog_files(executor, directory)?;
-        return Ok(Done);
-    }
-
     if let Some(range) = delete_command(input) {
         let (start, end) = range?;
         program.delete_range(start, end);
@@ -265,6 +259,12 @@ pub(crate) fn resolve_program_path(filename: &str) -> String {
     }
 }
 
+/// The absolute path of a program file, so that a *DIR of the program does
+/// not change the INSTALL search directory (issue #29).
+fn absolute_file(path: &str) -> String {
+    std::path::absolute(path).map_or_else(|_| path.to_string(), |p| p.display().to_string())
+}
+
 /// Save current program to a file (.bbas added if no extension)
 fn save_program(
     executor: &mut Executor,
@@ -291,7 +291,7 @@ fn save_program(
     }
 
     // INSTALL searches the directory of this file first (issue #186)
-    program.set_file(Some(path.clone()));
+    program.set_file(Some(absolute_file(&path)));
     say!(executor, "Saved to {}", path);
     Ok(())
 }
@@ -315,7 +315,7 @@ fn load_program(
     // Replace the program and clear the variables, as NEW does. A% to Z% stay.
     *program = loaded;
     // INSTALL searches the directory of this file first (issue #186)
-    program.set_file(Some(path.clone()));
+    program.set_file(Some(absolute_file(&path)));
     executor.clear_variables();
     // The handler line belongs to the old program
     executor.clear_error_handler();
@@ -474,94 +474,6 @@ fn auto_mode(
         }
     }
     Err("Too big".to_string())
-}
-
-/// Match `*CAT` or `*CAT <directory>` (any case). Return the directory, or "" for none.
-fn cat_directory(input: &str) -> Option<&str> {
-    let input = input.trim();
-    if !input.get(..4)?.eq_ignore_ascii_case("*cat") {
-        return None;
-    }
-    let rest = &input[4..];
-    if rest.is_empty() {
-        return Some("");
-    }
-    if !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let rest = rest.trim();
-    let rest = rest
-        .strip_prefix('"')
-        .and_then(|r| r.strip_suffix('"'))
-        .unwrap_or(rest);
-    Some(rest)
-}
-
-/// Catalog all .bbas and .bas files in the directory ("" = current directory)
-fn catalog_files(executor: &mut Executor, directory: &str) -> Result<(), String> {
-    let path = if directory.is_empty() { "." } else { directory };
-    if !std::path::Path::new(path).is_dir() {
-        return Err(format!("Directory not found: {}", path));
-    }
-    let paths = std::fs::read_dir(path).map_err(|e| format!("Failed to read directory: {}", e))?;
-
-    if directory.is_empty() {
-        say!(executor, "\nCatalog:");
-    } else {
-        say!(executor, "\nCatalog: {}", directory);
-    }
-    say!(executor, "{:<30} {:>10}  Modified", "Filename", "Size");
-    say!(executor, "{}", "-".repeat(60));
-
-    let mut count = 0;
-    let mut entries: Vec<_> = paths.collect();
-    entries.sort_by_key(|e| {
-        e.as_ref()
-            .ok()
-            .and_then(|e| e.file_name().to_str().map(|s| s.to_lowercase()))
-    });
-
-    for path in entries {
-        let path = path.map_err(|e| format!("Failed to read entry: {}", e))?;
-        let filename = path.file_name();
-        let filename_str = filename.to_string_lossy();
-
-        if filename_str.ends_with(".bbas") || filename_str.ends_with(".bas") {
-            let metadata = path
-                .metadata()
-                .map_err(|e| format!("Failed to read metadata: {}", e))?;
-
-            let size = metadata.len();
-            let modified = metadata
-                .modified()
-                .ok()
-                .and_then(|m| m.elapsed().ok())
-                .map(|d| {
-                    let secs = d.as_secs();
-                    if secs < 60 {
-                        format!("{}s ago", secs)
-                    } else if secs < 3600 {
-                        format!("{}m ago", secs / 60)
-                    } else if secs < 86400 {
-                        format!("{}h ago", secs / 3600)
-                    } else {
-                        format!("{}d ago", secs / 86400)
-                    }
-                })
-                .unwrap_or_else(|| "unknown".to_string());
-
-            say!(executor, "{:<30} {:>10}  {}", filename_str, size, modified);
-            count += 1;
-        }
-    }
-
-    if count == 0 {
-        say!(executor, "(no .bbas or .bas files found)");
-    } else {
-        say!(executor, "\n{} file(s)", count);
-    }
-
-    Ok(())
 }
 
 fn print_help(executor: &mut Executor) {

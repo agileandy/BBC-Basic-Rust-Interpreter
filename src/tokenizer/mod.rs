@@ -29,6 +29,9 @@ pub enum Token {
     /// The text after the REM keyword to the end of the line, as typed. An
     /// apostrophe comment uses REM and a DataText, so the 2 forms list as typed.
     RemText(String),
+    /// The text of a star command after its `*`, to the end of the line, as
+    /// typed (issue #29). A `*` at the start of a statement starts it.
+    StarCommand(String),
     /// Variable or procedure name
     Identifier(String),
     /// A structure member, such as `point.x` or `shape.pos.x`: the structure
@@ -116,6 +119,23 @@ fn apostrophe_is_new_line(tokens: &[Token]) -> bool {
         .any(|t| matches!(t, Token::Keyword(0xE8 | 0xF1))) // INPUT, PRINT
 }
 
+/// True if the next token starts a statement: at the start of the line, or
+/// after a colon, THEN, ELSE, REPEAT or ON ERROR. In the BASIC 2 ROM, the
+/// keyword table gives the start flag to ELSE, ERROR, LET and THEN, and
+/// REPEAT keeps the flag. ENDIF and OTHERWISE at the start of a line are
+/// also followed by a statement here (`parse_line`).
+fn starts_statement(tokens: &[Token]) -> bool {
+    match tokens {
+        [] | [Token::ExtendedKeyword(0xC8, 0xA5)] => true,
+        [Token::Identifier(word)] => word == "OTHERWISE",
+        [.., Token::Keyword(0xEE), Token::Keyword(0x85)] => true,
+        [.., last] => matches!(
+            last,
+            Token::Separator(':') | Token::Keyword(0x8B | 0x8C | 0xF5)
+        ),
+    }
+}
+
 /// Tokenize a BBC BASIC source line
 pub fn tokenize(source_line: &str) -> Result<TokenizedLine> {
     tokenize_text(source_line, true)
@@ -194,10 +214,12 @@ fn tokenize_text(source_line: &str, line_numbers: bool) -> Result<TokenizedLine>
                 // operator). A `=expr` line ends a multi-line function. A
                 // `?addr=v` or `!addr=v` line writes to memory. A `'` line
                 // is a comment (issue 159). A `@%=v` line sets the print
-                // format (issue 166).
+                // format (issue 166). A `*` line is a star command (issue #29).
                 let next_is_statement = temp_chars
                     .peek()
-                    .map(|c| c.is_alphabetic() || matches!(c, '_' | '=' | '?' | '!' | '\'' | '@'))
+                    .map(|c| {
+                        c.is_alphabetic() || matches!(c, '_' | '=' | '?' | '!' | '\'' | '@' | '*')
+                    })
                     .unwrap_or(false);
 
                 if next_is_statement {
@@ -233,6 +255,14 @@ fn tokenize_text(source_line: &str, line_numbers: bool) -> Result<TokenizedLine>
         // Skip whitespace
         if ch.is_whitespace() {
             chars.next();
+            continue;
+        }
+
+        // A `*` at the start of a statement starts a star command. The rest
+        // of the line is its text, as typed (BASIC 2 ROM at &899A and &8B69).
+        if ch == '*' && line_numbers && starts_statement(&tokens) {
+            chars.next(); // consume the '*'
+            tokens.push(Token::StarCommand(chars.by_ref().collect()));
             continue;
         }
 
@@ -686,6 +716,10 @@ pub fn detokenize(tokenized_line: &TokenizedLine) -> Result<String> {
                 }
             }
             Token::DataText(text) | Token::RemText(text) => {
+                result.push_str(text);
+            }
+            Token::StarCommand(text) => {
+                result.push('*');
                 result.push_str(text);
             }
             Token::Operator(op) => {

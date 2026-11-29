@@ -19,6 +19,7 @@ pub mod library;
 pub mod matrix;
 pub mod memory;
 pub mod os;
+pub mod oscli;
 pub mod parser;
 pub mod program;
 pub mod runner;
@@ -96,6 +97,11 @@ pub mod error {
 
         // File system errors
         FileNotFound(String),
+        // *DIR or *CAT of a path that is not a directory (issue #29)
+        DirectoryNotFound(String),
+        // A star command that is not in the table of src/oscli, or that has
+        // bad arguments. ERR 254 of the MOS (issue #29).
+        BadCommand,
         DiskError(String),
         ChannelNotOpen(i32),
         TooManyOpenFiles,
@@ -180,6 +186,10 @@ pub mod error {
                 BBCBasicError::InvalidAddress(addr) => write!(f, "Invalid address: ${:04X}", addr),
                 BBCBasicError::MemoryExhausted => write!(f, "Memory exhausted"),
                 BBCBasicError::FileNotFound(name) => write!(f, "File not found: {}", name),
+                BBCBasicError::DirectoryNotFound(path) => {
+                    write!(f, "Directory not found: {}", path)
+                }
+                BBCBasicError::BadCommand => write!(f, "Bad command"),
                 BBCBasicError::DiskError(msg) => write!(f, "Disk error: {}", msg),
                 BBCBasicError::ChannelNotOpen(_) => write!(f, "Channel"),
                 BBCBasicError::TooManyOpenFiles => write!(f, "Too many open files"),

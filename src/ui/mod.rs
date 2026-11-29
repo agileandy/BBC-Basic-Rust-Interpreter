@@ -323,11 +323,12 @@ impl App {
     }
 
     /// Ctrl-S: save under the name of today, or ask for a name in the files
-    /// mode, and then go back to this mode.
+    /// mode, and then go back to this mode. The save uses the absolute path of
+    /// the document, so a *DIR of a program does not change it (issue #29).
     fn save(&mut self) {
-        match self.context.document.file_name() {
-            Some(name) => {
-                let path = std::path::PathBuf::from(name);
+        match self.context.document.path() {
+            Some(path) => {
+                let path = path.to_path_buf();
                 files::save_document(&path, &mut self.context);
             }
             None => {

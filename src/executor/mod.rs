@@ -1012,6 +1012,12 @@ impl Executor {
                 duration,
             } => self.execute_sound(channel, amplitude, pitch, duration),
             Statement::Envelope { values } => self.execute_envelope(values),
+            // The star commands (issue #29)
+            Statement::StarCommand { text } => crate::oscli::run_command(self, text),
+            Statement::Oscli { command } => {
+                let text = self.eval_string(command)?;
+                crate::oscli::run_command(self, &text)
+            }
             Statement::MakeDirectory { path } => {
                 crate::filesystem::make_directory(&self.eval_string(path)?)
             }
@@ -1456,6 +1462,16 @@ impl Executor {
         let console = self.console.0.as_mut()?;
         console.see_graphics(&self.graphics, self.screen_mode);
         console.interrupt()
+    }
+
+    /// Empty the queued keys of `queue_keys` and the key buffer of the console
+    /// (issue #29). With no console, the other keys come from stdin at each
+    /// read, and there is no buffer to empty.
+    pub fn flush_keys(&mut self) {
+        self.key_queue.clear();
+        if let Some(console) = self.console.0.as_mut() {
+            console.flush_keys();
+        }
     }
 
     /// Show text with no change to the print column: to the console, or to

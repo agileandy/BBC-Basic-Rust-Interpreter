@@ -56,6 +56,10 @@ pub trait Console {
     /// program one time, so this call clears it. A Quit stays.
     fn interrupt(&mut self) -> Option<Interrupt>;
 
+    /// Empty the buffer of the keys that came before a read: `*FX 15` and
+    /// `*FX 21,0` (issue #29). The default does nothing.
+    fn flush_keys(&mut self) {}
+
     /// MODE selected a screen mode. A clear of the screen comes after it.
     /// The default does nothing (issue #174).
     fn screen_mode(&mut self, _mode: ScreenMode) {}
