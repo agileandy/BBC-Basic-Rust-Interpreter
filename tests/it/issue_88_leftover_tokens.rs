@@ -146,12 +146,12 @@ fn test_memory_write_with_two_numbers() {
 
 #[test]
 fn test_end_with_text_after_it() {
-    check_error(&["10 PRINT \"RAN\"", "20 END 1"], "20");
+    check_error(&["10 END 1", "20 PRINT \"RAN\""], "10");
 }
 
 #[test]
 fn test_stop_with_text_after_it() {
-    check_error(&["10 PRINT \"RAN\"", "20 STOP 1"], "20");
+    check_error(&["10 STOP 1", "20 PRINT \"RAN\""], "10");
 }
 
 #[test]

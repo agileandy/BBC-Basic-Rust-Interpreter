@@ -717,6 +717,22 @@ pub fn parse_line(line: &TokenizedLine) -> Result<Vec<Statement>> {
     Ok(statements)
 }
 
+/// True if the line has a word that the block IF or CASE search looks for:
+/// ELSE or ENDIF at the start, THEN at the end (a block IF), or a word of a
+/// CASE structure at any place (issue #228).
+pub fn has_block_word(line: &TokenizedLine) -> bool {
+    let tokens = &line.tokens;
+    matches!(
+        tokens.first(),
+        Some(Token::Keyword(0x8B) | Token::ExtendedKeyword(0xC8, 0xA5))
+    ) || matches!(tokens.last(), Some(Token::Keyword(0x8C)))
+        || tokens.iter().any(|token| match token {
+            Token::ExtendedKeyword(0xC8, 0x8E) => true,
+            Token::Identifier(name) => ["WHEN", "OTHERWISE", "ENDCASE"].contains(&name.as_str()),
+            _ => false,
+        })
+}
+
 /// The word WHEN, OTHERWISE or ENDCASE if it starts the tokens as a word of
 /// a CASE structure. The tokenizer gives these words as names. Before `=`,
 /// or before brackets and `=`, the word is a variable or an array, so that

@@ -59,14 +59,14 @@ fn on_gosub_line_above_65535_is_a_syntax_error() {
 }
 
 #[test]
-fn the_error_comes_before_the_run() {
+fn the_error_comes_when_the_run_gets_to_the_line() {
     let (result, output) = run(&[
         "5 PRINT \"started\"",
         "10 GOTO 65636",
         "100 PRINT \"wrapped\"",
     ]);
     assert_eq!(result, Err(OUT_OF_RANGE.to_string()));
-    assert_eq!(output, "");
+    assert_eq!(output, "started\n");
 }
 
 #[test]

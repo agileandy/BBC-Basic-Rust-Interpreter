@@ -12,9 +12,9 @@ use std::rc::Rc;
 use crate::error::BBCBasicError;
 use crate::executor::{ErrorHandler, Executor, FunctionBody, Interrupt, ResultEvaluator};
 use crate::library::{fault_at, read_library, Library};
-use crate::parser::{parse_line, BinaryOperator, Expression, Statement};
+use crate::parser::{has_block_word, parse_line, BinaryOperator, Expression, Statement};
 use crate::program::{key_line, key_set, line_key, Position, ProgramStore, TYPED_LINE};
-use crate::tokenizer::TokenizedLine;
+use crate::tokenizer::{Token, TokenizedLine};
 
 /// What the run loop does after a statement.
 enum Flow {
@@ -48,9 +48,9 @@ enum Item {
     /// An ELSE: the run goes to the item at this index on the same line (the
     /// end of the line).
     Skip(usize),
-    /// A stored line that does not parse. The run stops with this parse
-    /// error when it gets to the line.
-    Invalid(String),
+    /// A stored line that does not parse. The run gives this syntax error
+    /// (ERR 16) when it gets to the line, and ON ERROR can catch it.
+    Invalid(BBCBasicError),
 }
 
 /// Make the run list of the statements of one line.
@@ -579,8 +579,19 @@ pub fn run_program_with_outcome(
     // First pass: parse each line, collect DATA statements and procedure definitions
     let mut all_items: HashMap<u32, Vec<Item>> = HashMap::new();
     for (line_number, line) in program.list() {
-        let statements = parse_line(line).map_err(|e| error_text(&e, line_number.into()))?;
-        let items = flatten_line(statements);
+        let items = match parse_line(line) {
+            Ok(statements) => flatten_line(statements),
+            // The block search cannot see the word of a bad block line, so
+            // the run stops before it starts
+            Err(e) if has_block_word(line) => {
+                return Err(error_text(&e, line_number.into()));
+            }
+            // The run gives the syntax error only if it gets to this line
+            Err(e) => {
+                define_invalid_routine(executor, line_number.into(), line);
+                vec![Item::Invalid(e)]
+            }
+        };
 
         for item in &items {
             if let Item::Statement(statement @ Statement::Data { .. }) = item {
@@ -669,7 +680,10 @@ pub fn run_typed_line(
         let items = match parse_line(stored) {
             Ok(statements) => flatten_line(statements),
             // The run gives the parse error only if it gets to this line
-            Err(e) => vec![Item::Invalid(error_text(&e, line_number.into()))],
+            Err(e) => {
+                define_invalid_routine(executor, line_number.into(), stored);
+                vec![Item::Invalid(e)]
+            }
         };
         for item in &items {
             if let Item::Statement(Statement::Data { values }) = item {
@@ -808,6 +822,26 @@ fn define_routines(executor: &mut Executor, line_key: u32, items: &[Item], from_
             }
             _ => {}
         }
+    }
+}
+
+/// Define the routine of a stored line that does not parse, if the line
+/// starts with DEF PROC or DEF FN and a name. A call of the routine then
+/// gives the syntax error of the line, as in BBC BASIC (issue #228).
+fn define_invalid_routine(executor: &mut Executor, line_key: u32, line: &TokenizedLine) {
+    let position = Position {
+        line: line_key,
+        index: 0,
+    };
+    match line.tokens.as_slice() {
+        [Token::Keyword(0xDD), Token::Keyword(0xF2), Token::Identifier(name), ..] => {
+            executor.define_procedure(name.clone(), position, Vec::new());
+        }
+        [Token::Keyword(0xDD), Token::Keyword(0xA4), Token::Identifier(name), ..] => {
+            let body = FunctionBody::Lines(position);
+            executor.define_function(format!("FN{}", name), Vec::new(), body);
+        }
+        _ => {}
     }
 }
 
@@ -1145,6 +1179,11 @@ fn run_function_body(
     evaluate: ResultEvaluator,
 ) -> Result<(), BBCBasicError> {
     let def_line = def_position.line;
+    // A DEF line that does not parse gives its syntax error
+    if let Some(Item::Invalid(error)) = lines.set_of(def_line).item(def_position) {
+        failure.borrow_mut().line.get_or_insert(def_line);
+        return Err(error.clone());
+    }
     // The scope of the function is open: ENDPROC cannot close it. The
     // GOSUBs of the caller are not open in the function body.
     let mut cursor = Cursor::new(
@@ -1330,7 +1369,7 @@ fn step(
             });
             return Ok(Flow::Jumped);
         }
-        Item::Invalid(message) => return Err(StepError::Fatal(message.clone())),
+        Item::Invalid(error) => return Err(StepError::Runtime(error.clone())),
     };
 
     match statement {
@@ -1526,6 +1565,12 @@ fn step(
             let proc = executor
                 .get_procedure(name)
                 .ok_or_else(|| BBCBasicError::NoSuchFnProc(format!("PROC{}", name)))?;
+
+            // A DEF line that does not parse gives its syntax error
+            let def_line = proc.position.line;
+            if let Some(Item::Invalid(error)) = program.all.set_of(def_line).item(proc.position) {
+                return Err(StepError::RuntimeAt(error.clone(), def_line));
+            }
 
             if args.len() != proc.params.len() {
                 return Err(BBCBasicError::Arguments.into());
