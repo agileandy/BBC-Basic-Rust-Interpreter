@@ -212,3 +212,4 @@ mod issue_214_shell_confirm;
 mod issue_225_keyword_digits;
 mod issue_215_python_script;
 mod issue_226_quit_hides_error;
+mod issue_228_syntax_error_at_run;

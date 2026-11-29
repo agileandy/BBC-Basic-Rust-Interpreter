@@ -421,7 +421,9 @@ fn test_text_after_of_is_a_syntax_error() {
 #[test]
 fn test_when_not_at_the_start_of_a_line_is_a_syntax_error() {
     let (result, _) = run(&[
+        // The run gets to line 20 in the WHEN 1 branch (issue #228)
         "10 CASE 1 OF",
+        "15 WHEN 1",
         "20 PRINT 1 : WHEN 1 : PRINT \"one\"",
         "30 ENDCASE",
     ]);

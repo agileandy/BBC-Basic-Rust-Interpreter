@@ -205,10 +205,11 @@ fn test_each_level_of_a_recursion_has_its_own_local_structure() {
 
 #[test]
 fn test_a_structure_parameter_name_with_a_suffix_is_an_error() {
-    let (result, _) = run(&["10 DEF PROCa(p%{})", "20 ENDPROC"]);
+    // The run passes a DEF line: the call gives the error (issue #228)
+    let (result, _) = run(&["10 PROCa", "20 END", "30 DEF PROCa(p%{})", "40 ENDPROC"]);
     assert_eq!(
         result,
-        Err("Syntax error at line 10: A structure name cannot end in % or $".to_string())
+        Err("Syntax error at line 30: A structure name cannot end in % or $".to_string())
     );
 }
 

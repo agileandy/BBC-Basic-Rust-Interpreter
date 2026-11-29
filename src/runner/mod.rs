@@ -12,9 +12,9 @@ use std::rc::Rc;
 use crate::error::BBCBasicError;
 use crate::executor::{ErrorHandler, Executor, FunctionBody, Interrupt, ResultEvaluator};
 use crate::library::{fault_at, read_library, Library};
-use crate::parser::{parse_line, BinaryOperator, Expression, Statement};
+use crate::parser::{has_block_word, parse_line, BinaryOperator, Expression, Statement};
 use crate::program::{key_line, key_set, line_key, Position, ProgramStore, TYPED_LINE};
-use crate::tokenizer::TokenizedLine;
+use crate::tokenizer::{Token, TokenizedLine};
 
 /// What the run loop does after a statement.
 enum Flow {
@@ -48,9 +48,13 @@ enum Item {
     /// An ELSE: the run goes to the item at this index on the same line (the
     /// end of the line).
     Skip(usize),
-    /// A stored line that does not parse. The run stops with this parse
-    /// error when it gets to the line.
-    Invalid(String),
+    /// A stored line that does not parse. The run gives this syntax error
+    /// (ERR 16) when it gets to the line, and ON ERROR can catch it.
+    Invalid(BBCBasicError),
+    /// A stored line that starts with DEF and does not parse. The run passes
+    /// it with no effect, as a DEF line that parses. A PROC or FN call gives
+    /// this syntax error.
+    BadDef(BBCBasicError),
 }
 
 /// Make the run list of the statements of one line.
@@ -71,7 +75,7 @@ fn flatten_line(statements: Vec<Statement>) -> Vec<Item> {
                 after_next_else = index + 1;
             }
             Item::If { otherwise, .. } => *otherwise = after_next_else,
-            Item::Statement(_) | Item::Invalid(_) => {}
+            Item::Statement(_) | Item::Invalid(_) | Item::BadDef(_) => {}
         }
     }
     items
@@ -135,6 +139,10 @@ struct ProgramLines {
     line_numbers: BTreeSet<u32>,
     /// The file and the line numbers of a library (None for the program)
     library: Option<LibraryLines>,
+    /// The error text of the first stored line with a block word that does
+    /// not parse, for the run of a typed line. A block search cannot see
+    /// the word, so the run stops before a block search.
+    block_fault: Option<String>,
 }
 
 /// A library line has the key of its place in the file, so the run goes
@@ -156,6 +164,7 @@ impl ProgramLines {
             items,
             line_numbers,
             library,
+            block_fault: None,
         }
     }
 
@@ -451,6 +460,17 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// Stop the run before a block search (block IF, CASE, a false WHILE or
+    /// an empty FOR EACH) in a program with a bad block line. The search
+    /// cannot see the word of that line. Only a typed line runs such a
+    /// program: RUN stops before the first line (issue #228).
+    fn check_block_fault(&self) -> Result<(), StepError> {
+        match &self.lines.block_fault {
+            Some(fault) => Err(StepError::Fatal(fault.clone())),
+            None => Ok(()),
+        }
+    }
+
     /// Go to the statement after the ELSE or ENDIF line that matches the
     /// block IF or the ELSE line on `line`. With `stop_at_else` false, only
     /// the matching ENDIF line stops the scan. Returns None if no line
@@ -579,8 +599,16 @@ pub fn run_program_with_outcome(
     // First pass: parse each line, collect DATA statements and procedure definitions
     let mut all_items: HashMap<u32, Vec<Item>> = HashMap::new();
     for (line_number, line) in program.list() {
-        let statements = parse_line(line).map_err(|e| error_text(&e, line_number.into()))?;
-        let items = flatten_line(statements);
+        let items = match parse_line(line) {
+            Ok(statements) => flatten_line(statements),
+            // The block search cannot see the word of a bad block line, so
+            // the run stops before it starts
+            Err(e) if has_block_word(line) => {
+                return Err(error_text(&e, line_number.into()));
+            }
+            // The run gives the syntax error only if it gets to this line
+            Err(e) => invalid_line_items(executor, line_number.into(), line, e),
+        };
 
         for item in &items {
             if let Item::Statement(statement @ Statement::Data { .. }) = item {
@@ -665,11 +693,18 @@ pub fn run_typed_line(
     let mut all_items: HashMap<u32, Vec<Item>> = HashMap::new();
     let mut data_values = Vec::new();
     let mut data_line_numbers = Vec::new();
+    let mut block_fault = None;
     for (line_number, stored) in program.list() {
         let items = match parse_line(stored) {
             Ok(statements) => flatten_line(statements),
+            // The block search cannot see the word of a bad block line, so
+            // the run stops before a block search
+            Err(e) if has_block_word(stored) => {
+                block_fault.get_or_insert_with(|| error_text(&e, line_number.into()));
+                vec![Item::Invalid(e)]
+            }
             // The run gives the parse error only if it gets to this line
-            Err(e) => vec![Item::Invalid(error_text(&e, line_number.into()))],
+            Err(e) => invalid_line_items(executor, line_number.into(), stored, e),
         };
         for item in &items {
             if let Item::Statement(Statement::Data { values }) = item {
@@ -685,8 +720,12 @@ pub fn run_typed_line(
     let mut program_lines = ProgramLines::new(all_items, None);
     program_lines.items.insert(TYPED_LINE, typed_items);
     // A stored line that does not parse is an Invalid item, and the check
-    // does not count it
-    check_if_blocks(&program_lines)?;
+    // does not count it. With a bad block line the count is not correct, and
+    // the block fault stops the run before a block search.
+    if block_fault.is_none() {
+        check_if_blocks(&program_lines)?;
+    }
+    program_lines.block_fault = block_fault;
     let lines = Rc::new(RunLines::new(program_lines));
     add_installed_libraries(executor, &lines)?;
     // No CASE check here: a stored CASE mistake must not stop a typed
@@ -811,6 +850,36 @@ fn define_routines(executor: &mut Executor, line_key: u32, items: &[Item], from_
     }
 }
 
+/// The run list of a stored line that does not parse (issue #228).
+///
+/// A line that starts with DEF is a BadDef item: the run passes it with no
+/// effect. If DEF PROC or DEF FN and a name follow, the name is defined, so
+/// that a call of the routine gives the syntax error of the line, as in BBC
+/// BASIC. Another line is an Invalid item, which gives the error at the line.
+fn invalid_line_items(
+    executor: &mut Executor,
+    line_key: u32,
+    line: &TokenizedLine,
+    error: BBCBasicError,
+) -> Vec<Item> {
+    let position = Position {
+        line: line_key,
+        index: 0,
+    };
+    match line.tokens.as_slice() {
+        [Token::Keyword(0xDD), Token::Keyword(0xF2), Token::Identifier(name), ..] => {
+            executor.define_procedure(name.clone(), position, Vec::new());
+        }
+        [Token::Keyword(0xDD), Token::Keyword(0xA4), Token::Identifier(name), ..] => {
+            let body = FunctionBody::Invalid(error.clone(), line_key);
+            executor.define_function(format!("FN{}", name), Vec::new(), body);
+        }
+        [Token::Keyword(0xDD), ..] => {}
+        _ => return vec![Item::Invalid(error)],
+    }
+    vec![Item::BadDef(error)]
+}
+
 /// True if the procedure of this name has its DEF in the program (set 0)
 fn program_defines_procedure(executor: &Executor, name: &str) -> bool {
     executor
@@ -827,6 +896,7 @@ fn program_defines_function(executor: &Executor, name: &str) -> bool {
             FunctionBody::Lines(position) => key_set(position.line) == 0,
             FunctionBody::Expression(_, Some(line_key)) => key_set(*line_key) == 0,
             FunctionBody::Expression(_, None) => true,
+            FunctionBody::Invalid(_, line_key) => key_set(*line_key) == 0,
         })
 }
 
@@ -1241,6 +1311,7 @@ fn run_case(
     value: &Expression,
     line_number: u32,
 ) -> Result<(), StepError> {
+    program.check_block_fault()?;
     let lines = Rc::clone(&program.lines);
     // The WHEN and OTHERWISE lines of the structure, and its ENDCASE line
     let mut case_lines = Vec::new();
@@ -1330,7 +1401,9 @@ fn step(
             });
             return Ok(Flow::Jumped);
         }
-        Item::Invalid(message) => return Err(StepError::Fatal(message.clone())),
+        Item::Invalid(error) => return Err(StepError::Runtime(error.clone())),
+        // A DEF line has no effect when the run gets to it
+        Item::BadDef(_) => return Ok(Flow::Next),
     };
 
     match statement {
@@ -1338,6 +1411,7 @@ fn step(
             if executor.eval_integer(condition)? != 0 {
                 return Ok(Flow::Next);
             }
+            program.check_block_fault()?;
             program.skip_block(line_number, true).ok_or_else(|| {
                 format!(
                     "IF without matching ENDIF{}",
@@ -1348,6 +1422,7 @@ fn step(
         }
         // The end of a THEN block: continue after the matching ENDIF
         Statement::BlockElse => {
+            program.check_block_fault()?;
             program.skip_block(line_number, false).ok_or_else(|| {
                 format!(
                     "ELSE without matching ENDIF{}",
@@ -1527,6 +1602,12 @@ fn step(
                 .get_procedure(name)
                 .ok_or_else(|| BBCBasicError::NoSuchFnProc(format!("PROC{}", name)))?;
 
+            // A DEF line that does not parse gives its syntax error
+            let def_line = proc.position.line;
+            if let Some(Item::BadDef(error)) = program.all.set_of(def_line).item(proc.position) {
+                return Err(StepError::RuntimeAt(error.clone(), def_line));
+            }
+
             if args.len() != proc.params.len() {
                 return Err(BBCBasicError::Arguments.into());
             }
@@ -1611,6 +1692,7 @@ fn step(
             let entered = executor.push_while(position, condition)?;
             if entered.is_none() {
                 // Condition false: scan forward to the matching ENDWHILE
+                program.check_block_fault()?;
                 let lines = Rc::clone(&program.lines);
                 let mut depth = 1;
                 while depth > 0 {
@@ -1671,6 +1753,7 @@ fn step(
 /// later loop. A DEF line, or the end of the program, stops the scan with
 /// the error FOR EACH without matching NEXT, and removes the loop.
 fn skip_empty_for_each(executor: &mut Executor, program: &mut Cursor) -> Result<(), StepError> {
+    program.check_block_fault()?;
     let lines = Rc::clone(&program.lines);
     let mut depth = 1;
     loop {
@@ -1679,7 +1762,10 @@ fn skip_empty_for_each(executor: &mut Executor, program: &mut Cursor) -> Result<
             return Err(BBCBasicError::MissingNext.into());
         };
         match lines.item(current) {
-            Some(Item::Statement(Statement::DefProc { .. } | Statement::DefFn { .. })) => {
+            Some(
+                Item::Statement(Statement::DefProc { .. } | Statement::DefFn { .. })
+                | Item::BadDef(_),
+            ) => {
                 executor.drop_newest_for_loop();
                 return Err(BBCBasicError::MissingNext.into());
             }
