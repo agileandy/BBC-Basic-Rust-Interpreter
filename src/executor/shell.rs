@@ -7,7 +7,7 @@
 
 use super::Executor;
 use crate::error::{BBCBasicError, Result};
-use crate::executor::Interrupt;
+use crate::executor::{Interrupt, ShellAnswer};
 use crate::parser::Expression;
 use crate::shell::{self, CtrlC, End, Mode, Watch};
 use std::time::Duration;
@@ -23,6 +23,9 @@ pub(super) struct ShellState {
     error: String,
     /// The longest time that a command can run
     limit: Duration,
+    /// True after the answer Run of the console, until the next run
+    /// starts (issue #214)
+    confirmed: bool,
 }
 
 impl Default for ShellState {
@@ -32,6 +35,7 @@ impl Default for ShellState {
             status: 0,
             error: String::new(),
             limit: shell::TIME_LIMIT,
+            confirmed: false,
         }
     }
 }
@@ -91,6 +95,38 @@ impl Executor {
     /// Change the time limit of a command. The default is 30 seconds.
     pub fn set_shell_time_limit(&mut self, limit: Duration) {
         self.shell.limit = limit;
+    }
+
+    /// A run starts: the answer Run of the last run ends, and the next host
+    /// command asks again (issue #214).
+    pub(crate) fn reset_shell_answer(&mut self) {
+        self.shell.confirmed = false;
+    }
+
+    /// Ask the console to permit the host command `text`, until the answer
+    /// Run (issue #214). Give true to run it. Give false at a Quit: the
+    /// command does not run, and the run loop ends the program. With no
+    /// console (the prompt mode), the user gave `--allow-shell`, so no
+    /// question comes. Each form that starts a process calls this first.
+    fn confirm_command(&mut self, text: &str) -> Result<bool> {
+        if self.shell.confirmed {
+            return Ok(true);
+        }
+        let Some(console) = self.console.0.as_mut() else {
+            return Ok(true);
+        };
+        match console.confirm_shell(text) {
+            ShellAnswer::Once => Ok(true),
+            ShellAnswer::Run => {
+                self.shell.confirmed = true;
+                Ok(true)
+            }
+            ShellAnswer::Refuse => match self.take_interrupt() {
+                Some(Interrupt::Quit) => Ok(false),
+                Some(Interrupt::Escape) => Err(BBCBasicError::Escape),
+                None => Err(BBCBasicError::ShellRefused),
+            },
+        }
     }
 
     /// Tell if `name(...)` is a call of SHELL$.
@@ -162,6 +198,9 @@ impl Executor {
             Some(Interrupt::Escape) => return Err(BBCBasicError::Escape),
             Some(Interrupt::Quit) => return Ok(String::new()),
             None => {}
+        }
+        if !self.confirm_command(command)? {
+            return Ok(String::new());
         }
         let limit = self.shell.limit;
         // The prompt has no console: Ctrl-C must stop the command, not the

@@ -1104,11 +1104,27 @@ mod tests {
     #[test]
     fn the_shell_permission_of_the_pane_goes_to_the_worker() {
         // Issue #213: --allow-shell in the IDE
-        for (allowed, shown) in [(false, "Shell not permitted"), (true, "issue213")] {
+        // Issue #214: with the permission, the worker asks first
+        for (allowed, key, shown) in [
+            (false, None, "Shell not permitted"),
+            (true, Some('y'), "issue213"),
+            (true, Some('n'), "Shell command refused"),
+        ] {
             let mut ctx = context("10 PRINT SHELL$(\"echo issue\" + STR$(213))");
             let mut pane = RunPane::default();
             pane.set_allow_shell(allowed);
             pane.start(ctx.program.clone(), &mut ctx);
+            if let Some(key) = key {
+                let question = "Run host command: echo issue213? Y=once A=all N=no";
+                let deadline = Instant::now() + LIMIT;
+                while !text(&pane.screen).iter().any(|row| row == question) {
+                    assert!(Instant::now() < deadline, "the question shows");
+                    let output = &pane.worker.as_ref().expect("a worker").output;
+                    let message = output.recv_timeout(LIMIT).expect("a message");
+                    pane.apply(message, &mut ctx);
+                }
+                pane.key(press(KeyCode::Char(key)), &mut ctx);
+            }
             assert!(pane.wait_for_run(&mut ctx, LIMIT));
             let rows = text(&pane.screen);
             assert!(rows.iter().any(|row| row.contains(shown)), "{rows:?}");
