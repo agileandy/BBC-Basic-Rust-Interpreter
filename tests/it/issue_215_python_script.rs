@@ -8,11 +8,11 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bbc_basic_interpreter::executor::Executor;
+use bbc_basic_interpreter::executor::{Console, Executor, Interrupt, ShellAnswer};
 use bbc_basic_interpreter::program::ProgramStore;
 use bbc_basic_interpreter::runner::run_program;
 use bbc_basic_interpreter::tokenizer::tokenize;
@@ -459,4 +459,143 @@ fn test_a_script_that_exits_with_130_gives_the_exit_status() {
         result,
         Err("Python error: exit status 130 at line 10".to_string())
     );
+}
+
+// ---------------------------------------------------------------- the confirm of #214
+
+/// A console that refuses each host command. It keeps the question texts
+/// and the text that the program wrote.
+struct Refusing(Arc<Mutex<Vec<String>>>, Arc<Mutex<String>>);
+
+impl Console for Refusing {
+    fn write(&mut self, text: &str) {
+        self.1.lock().unwrap().push_str(text);
+    }
+    fn clear(&mut self) {}
+    fn read_line(&mut self) -> Option<String> {
+        None
+    }
+    fn read_key(&mut self, _limit: Option<Duration>) -> Option<char> {
+        None
+    }
+    fn interrupt(&mut self) -> Option<Interrupt> {
+        None
+    }
+    fn confirm_shell(&mut self, command: &str) -> ShellAnswer {
+        self.0.lock().unwrap().push(command.to_string());
+        ShellAnswer::Refuse
+    }
+}
+
+/// Run the program with the shell permission and the refusing console, on a
+/// thread with a time limit of 10 seconds. Give the result, the output and
+/// the question texts.
+fn run_refused(source: &[&str]) -> (Result<(), String>, String, Vec<String>) {
+    let lines: Vec<String> = source.iter().map(|line| line.to_string()).collect();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let console_asked = Arc::clone(&asked);
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let text = Arc::new(Mutex::new(String::new()));
+        let mut executor = Executor::new();
+        executor.set_allow_shell(true);
+        executor.set_console(Box::new(Refusing(console_asked, Arc::clone(&text))));
+        let mut program = ProgramStore::new();
+        for line in &lines {
+            program.store_line(tokenize(line).expect("line tokenizes"));
+        }
+        let result = run_program(&mut executor, &mut program);
+        let output = executor.get_output().to_string() + &text.lock().unwrap();
+        let _ = sender.send((result, output));
+    });
+    let (result, output) = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the program stops in 10 seconds");
+    let asked = asked.lock().unwrap().clone();
+    (result, output, asked)
+}
+
+/// The program that PYTHON$ starts in this process.
+fn python_program() -> String {
+    std::env::var("BBCBASIC_PYTHON")
+        .ok()
+        .filter(|program| !program.is_empty())
+        .unwrap_or_else(|| "python3".to_string())
+}
+
+#[test]
+fn test_a_refusal_gives_err_160_and_runs_no_script() {
+    let marker =
+        std::env::temp_dir().join(format!("bbc_issue_215_refused_mark_{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let path = script(
+        "refused",
+        &format!("open({:?}, 'w').close()\n", marker.display().to_string()),
+    );
+    let line = format!("20 A$ = PYTHON$(\"{}\", \"\")", path.display());
+    let (result, output, asked) = run_refused(&[
+        "10 ON ERROR PRINT STR$(ERR) + \" \" + REPORT$ : END",
+        &line,
+        "30 PRINT \"not here\"",
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "160 Shell command refused\n");
+    assert_eq!(asked, [format!("{} {}", python_program(), path.display())]);
+    thread::sleep(Duration::from_millis(200));
+    assert!(!marker.exists(), "no process ran");
+}
+
+#[test]
+fn test_a_missing_script_asks_no_question() {
+    let missing = std::env::temp_dir().join(format!(
+        "bbc_issue_215_refused_none_{}.py",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&missing);
+    let line = format!("10 A$ = PYTHON$(\"{}\", \"\")", missing.display());
+    let (result, _, asked) = run_refused(&[&line]);
+    assert_eq!(
+        result,
+        Err(format!("File not found: {} at line 10", missing.display()))
+    );
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
+/// The environment variable that tells the inner test to run.
+const CHILD: &str = "BBC_ISSUE_215_CHILD";
+
+/// The program in BBCBASIC_PYTHON of the inner test
+const FAKE_PYTHON: &str = "/nonexistent/bbc_issue_215_fake_python";
+
+/// The inner test of `test_the_question_names_the_program_of_bbcbasic_python`.
+/// It runs only in a child process that has BBCBASIC_PYTHON set, so that
+/// no other test sees the variable.
+#[test]
+fn test_child_question_names_bbcbasic_python() {
+    if std::env::var(CHILD).as_deref() != Ok("1") {
+        return;
+    }
+    let path = script("child_question", "print('not run')\n");
+    let line = format!("10 A$ = PYTHON$(\"{}\", \"\")", path.display());
+    let (result, _, asked) = run_refused(&[&line]);
+    assert_eq!(result, Err("Shell command refused at line 10".to_string()));
+    assert_eq!(asked, [format!("{FAKE_PYTHON} {}", path.display())]);
+}
+
+#[test]
+fn test_the_question_names_the_program_of_bbcbasic_python() {
+    let output = Command::new(std::env::current_exe().expect("the test binary is known"))
+        .args([
+            "issue_215_python_script::test_child_question_names_bbcbasic_python",
+            "--exact",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("BBCBASIC_PYTHON", FAKE_PYTHON)
+        .output()
+        .expect("the test binary starts");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
 }

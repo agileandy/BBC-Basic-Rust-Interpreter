@@ -247,7 +247,9 @@ impl Executor {
         } else {
             command.arg(&script);
         }
-        match self.run_command(command, Some(input.as_bytes()), Mode::Collect)? {
+        // The question names the program that runs (issue #214)
+        let text = format!("{} {}", program.to_string_lossy(), script);
+        match self.run_command(command, &text, Some(input.as_bytes()), Mode::Collect)? {
             Ran::Exited(ended) if ended.status == 0 => Ok(ended.stdout),
             Ran::Exited(ended) => {
                 let detail = match self.shell.error.lines().rev().find(|line| !line.is_empty()) {
@@ -271,7 +273,7 @@ impl Executor {
     /// Run `/bin/sh -c command` and give its standard output (empty in
     /// `Mode::Stream`). If the shell does not start, SHELLSTATUS is 127.
     fn run_shell(&mut self, command: &str, mode: Mode) -> Result<String> {
-        match self.run_command(shell::sh(command), None, mode)? {
+        match self.run_command(shell::sh(command), command, None, mode)? {
             Ran::Exited(ended) => Ok(ended.stdout),
             Ran::Quit | Ran::NotStarted(_) => Ok(String::new()),
         }
@@ -281,7 +283,14 @@ impl Executor {
     /// status and its error output. Escape stops the command with the error
     /// Escape. A Quit stops the command with no error: the Quit stays, and
     /// the run loop then ends the program.
-    fn run_command(&mut self, command: Command, input: Option<&[u8]>, mode: Mode) -> Result<Ran> {
+    /// `text` is the command in the question of the console (issue #214).
+    fn run_command(
+        &mut self,
+        command: Command,
+        text: &str,
+        input: Option<&[u8]>,
+        mode: Mode,
+    ) -> Result<Ran> {
         self.check_shell()?;
         // A pending interrupt starts no process: an earlier command of the
         // same statement can have stopped at a Quit, which stays
@@ -290,8 +299,8 @@ impl Executor {
             Some(Interrupt::Quit) => return Ok(Ran::Quit),
             None => {}
         }
-        if !self.confirm_command(command)? {
-            return Ok(String::new());
+        if !self.confirm_command(text)? {
+            return Ok(Ran::Quit);
         }
         let limit = self.shell.limit;
         // The prompt has no console: Ctrl-C must stop the command, not the
