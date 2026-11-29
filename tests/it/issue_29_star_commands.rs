@@ -469,7 +469,11 @@ fn the_ide_saves_to_the_opened_file_after_star_dir() {
 #[test]
 #[ignore = "the child run of the_ide_saves_to_the_opened_file_after_star_dir"]
 fn ide_save_after_star_dir_child() {
-    let dir = std::env::var_os(CHILD_DIR).expect("the parent test gives the directory");
+    // A run with --include-ignored, not from the parent test: do nothing, so
+    // that the working directory of the other tests does not change
+    let Some(dir) = std::env::var_os(CHILD_DIR) else {
+        return;
+    };
     std::env::set_current_dir(&dir).expect("the working directory changes");
     let mut app = App::new(Some("prog.bas".to_string()));
     app.paste("10 *DIR sub");
@@ -481,4 +485,149 @@ fn ide_save_after_star_dir_child() {
 
     assert!(app.message().starts_with("Saved"), "{}", app.message());
     assert!(app.stop_worker(Duration::from_secs(5)));
+}
+
+#[test]
+fn install_finds_a_library_next_to_the_loaded_program_after_star_dir() {
+    let dir = temp_dir("install_after_dir");
+    fs::create_dir(dir.join("sub")).expect("subdirectory is made");
+    fs::write(
+        dir.join("prog.bbas"),
+        "10 *DIR sub\n20 INSTALL \"dirlib\"\n30 PROCdirlib\n",
+    )
+    .expect("program is written");
+    fs::write(
+        dir.join("dirlib.bbas"),
+        "DEF PROCdirlib\nPRINT \"from lib\"\nENDPROC\n",
+    )
+    .expect("library is written");
+
+    let (status, output) = run_in_dir(&dir, &["LOAD prog", "RUN", "EXIT"]);
+
+    assert!(status.success());
+    assert!(output.contains("from lib"), "{}", output);
+}
+
+#[test]
+fn install_finds_a_library_next_to_the_saved_program_after_star_dir() {
+    let dir = temp_dir("install_after_save");
+    fs::create_dir(dir.join("sub")).expect("subdirectory is made");
+    fs::write(
+        dir.join("savelib.bbas"),
+        "DEF PROCsavelib\nPRINT \"from lib\"\nENDPROC\n",
+    )
+    .expect("library is written");
+
+    let (status, output) = run_in_dir(
+        &dir,
+        &[
+            "10 *DIR sub",
+            "20 INSTALL \"savelib\"",
+            "30 PROCsavelib",
+            "SAVE prog",
+            "RUN",
+            "EXIT",
+        ],
+    );
+
+    assert!(status.success());
+    assert!(output.contains("from lib"), "{}", output);
+}
+
+/// A console that keeps the text and gives `x` for each key read.
+struct KeyX(Arc<std::sync::Mutex<String>>);
+
+impl Console for KeyX {
+    fn write(&mut self, text: &str) {
+        self.0.lock().unwrap().push_str(text);
+    }
+    fn clear(&mut self) {}
+    fn read_line(&mut self) -> Option<String> {
+        None
+    }
+    fn read_key(&mut self, _limit: Option<Duration>) -> Option<char> {
+        Some('x')
+    }
+    fn interrupt(&mut self) -> Option<Interrupt> {
+        None
+    }
+}
+
+#[test]
+fn star_fx_15_empties_the_queued_keys_of_the_executor() {
+    let text = Arc::new(std::sync::Mutex::new(String::new()));
+    let mut executor = Executor::new();
+    executor.set_console(Box::new(KeyX(Arc::clone(&text))));
+    executor.queue_keys("abc");
+    let mut program = ProgramStore::new();
+    for line in ["10 *FX 15", "20 PRINT GET$"] {
+        program.store_line(tokenize(line).expect("line tokenizes"));
+    }
+
+    assert_eq!(run_program(&mut executor, &mut program), Ok(()));
+    assert_eq!(*text.lock().unwrap(), "x\n");
+}
+
+#[test]
+fn the_command_text_ends_at_a_carriage_return() {
+    let (result, output) = run_lines(&[
+        "10 OSCLI \"FX 15\" + CHR$(13)",
+        "20 OSCLI \"HELP\" + CHR$(13) + \"junk\"",
+    ]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, help_line());
+}
+
+#[test]
+fn tv_key_drive_and_motor_have_no_effect() {
+    let (result, output) = run_lines(&[
+        "10 *TV255",
+        "20 *TV 0,1",
+        "30 *KEY10 OLD|M|N",
+        "40 *K.0 RUN|M",
+        "50 *DRIVE 0",
+        "60 *DR.1",
+        "70 *MOTOR 1",
+        "80 *M.0",
+        "90 PRINT \"after\"",
+    ]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "after\n");
+}
+
+#[test]
+fn spool_exec_and_the_other_mos_commands_stay_bad_commands() {
+    for command in [
+        "*SPOOL out",
+        "*EXEC script",
+        "*BASIC",
+        "*CODE",
+        "*LINE x",
+        "*ROM",
+        "*S.x",
+        "*E.x",
+        "*L.x",
+    ] {
+        let line = format!("10 {}", command);
+        let (result, _) = run_lines(&[&line]);
+
+        assert_eq!(
+            result,
+            Err("Bad command at line 10".to_string()),
+            "{}",
+            command
+        );
+    }
+}
+
+#[test]
+fn star_cat_with_a_drive_number_lists_the_working_directory() {
+    let dir = dir_with_program("drive");
+    let (status, output) = run_in_dir(&dir, &["*CAT 0", "*CAT0", "*CAT :0", "*. 1", "EXIT"]);
+
+    assert!(status.success());
+    assert_eq!(output.matches("prog.bas").count(), 4, "{}", output);
+    assert!(!output.contains("Directory not found"), "{}", output);
 }

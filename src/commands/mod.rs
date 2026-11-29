@@ -259,6 +259,12 @@ pub(crate) fn resolve_program_path(filename: &str) -> String {
     }
 }
 
+/// The absolute path of a program file, so that a *DIR of the program does
+/// not change the INSTALL search directory (issue #29).
+fn absolute_file(path: &str) -> String {
+    std::path::absolute(path).map_or_else(|_| path.to_string(), |p| p.display().to_string())
+}
+
 /// Save current program to a file (.bbas added if no extension)
 fn save_program(
     executor: &mut Executor,
@@ -285,7 +291,7 @@ fn save_program(
     }
 
     // INSTALL searches the directory of this file first (issue #186)
-    program.set_file(Some(path.clone()));
+    program.set_file(Some(absolute_file(&path)));
     say!(executor, "Saved to {}", path);
     Ok(())
 }
@@ -309,7 +315,7 @@ fn load_program(
     // Replace the program and clear the variables, as NEW does. A% to Z% stay.
     *program = loaded;
     // INSTALL searches the directory of this file first (issue #186)
-    program.set_file(Some(path.clone()));
+    program.set_file(Some(absolute_file(&path)));
     executor.clear_variables();
     // The handler line belongs to the old program
     executor.clear_error_handler();

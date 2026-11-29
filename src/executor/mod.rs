@@ -1464,9 +1464,11 @@ impl Executor {
         console.interrupt()
     }
 
-    /// Empty the key buffer of the console (issue #29). With no console the
-    /// keys come from stdin at each read, and there is no buffer to empty.
+    /// Empty the queued keys of `queue_keys` and the key buffer of the console
+    /// (issue #29). With no console, the other keys come from stdin at each
+    /// read, and there is no buffer to empty.
     pub fn flush_keys(&mut self) {
+        self.key_queue.clear();
         if let Some(console) = self.console.0.as_mut() {
             console.flush_keys();
         }

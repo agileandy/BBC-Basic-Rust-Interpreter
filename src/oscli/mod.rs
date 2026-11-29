@@ -29,30 +29,50 @@ enum Command {
     Delete,
     /// `*DIR directory`: change the working directory of the interpreter
     Dir,
-    /// `*TAPE`, `*DISC`, `*DISK` and `*OPT`: select a filing system or set
-    /// its options. They have no effect here.
+    /// `*TAPE`, `*DISC`, `*DISK`, `*DRIVE` and `*OPT` select a filing system
+    /// or set its options. `*TV` and `*MOTOR` set the hardware, and `*KEY`
+    /// defines a function key, which this interpreter does not have. They
+    /// have no effect here.
     NoEffect,
+    /// A MOS command that this interpreter cannot do: Bad command. Its name
+    /// is in the table so that an abbreviation selects it as in the MOS.
+    Unsupported,
 }
 
-/// The names in the order of the search. The MOS commands come first in the
-/// order of MOS 1.20 (`.` before `FX`, `CAT` before `CODE`, `TAPE` before
-/// `TV`), then the commands of the disc filing system in the order of DFS
-/// (`DELETE` before `DIR`).
+/// The names in the order of the search. The MOS commands come first, in the
+/// order of the table of MOS 1.20 (chapter 12, section 4), so that `*C.` is
+/// `*CAT` and `*T.` is `*TAPE`. Then the commands of the disc filing system
+/// come, with `DELETE` before `DIR` as in DFS.
 const TABLE: &[(&str, Command)] = &[
     (".", Command::Cat),
     ("FX", Command::Fx),
+    ("BASIC", Command::Unsupported),
     ("CAT", Command::Cat),
+    ("CODE", Command::Unsupported),
+    ("EXEC", Command::Unsupported),
     ("HELP", Command::Help),
+    ("KEY", Command::NoEffect),
+    ("LOAD", Command::Unsupported),
+    ("LINE", Command::Unsupported),
+    ("MOTOR", Command::NoEffect),
     ("OPT", Command::NoEffect),
+    ("RUN", Command::Unsupported),
+    ("ROM", Command::Unsupported),
+    ("SAVE", Command::Unsupported),
+    ("SPOOL", Command::Unsupported),
     ("TAPE", Command::NoEffect),
+    ("TV", Command::NoEffect),
     ("DELETE", Command::Delete),
     ("DIR", Command::Dir),
     ("DISC", Command::NoEffect),
     ("DISK", Command::NoEffect),
+    ("DRIVE", Command::NoEffect),
 ];
 
 /// Run one star command. The text can start with spaces and `*` characters.
+/// As in the MOS, a carriage return ends the text.
 pub fn run_command(executor: &mut Executor, text: &str) -> Result<()> {
+    let text = text.split('\r').next().unwrap_or_default();
     let text = text.trim_start_matches([' ', '*']);
     if text.trim().is_empty() || text.starts_with('|') {
         return Ok(());
@@ -60,7 +80,7 @@ pub fn run_command(executor: &mut Executor, text: &str) -> Result<()> {
     let (command, argument) = find_command(text).ok_or(BBCBasicError::BadCommand)?;
     let argument = argument.trim_start_matches(' ');
     match command {
-        Command::Cat => catalog_files(executor, path_argument(argument)),
+        Command::Cat => catalog_files(executor, directory_argument(argument)),
         Command::Fx => {
             let (a, x, y) = fx_arguments(argument).ok_or(BBCBasicError::BadCommand)?;
             osbyte(executor, a, x, y)
@@ -75,6 +95,7 @@ pub fn run_command(executor: &mut Executor, text: &str) -> Result<()> {
         Command::Delete => delete_file(path_argument(argument)),
         Command::Dir => change_directory(path_argument(argument)),
         Command::NoEffect => Ok(()),
+        Command::Unsupported => Err(BBCBasicError::BadCommand),
     }
 }
 
@@ -110,6 +131,18 @@ fn path_argument(argument: &str) -> &str {
         .strip_prefix('"')
         .and_then(|inner| inner.strip_suffix('"'))
         .unwrap_or(argument)
+}
+
+/// The directory of a `*CAT` argument. A drive of a BBC Micro, such as `0` or
+/// `:0`, is the working directory, because this interpreter has no drives.
+fn directory_argument(argument: &str) -> &str {
+    let path = path_argument(argument);
+    let drive = path.strip_prefix(':').unwrap_or(path);
+    if drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_digit()) {
+        ""
+    } else {
+        path
+    }
 }
 
 /// The 3 numbers of `*FX a[,x[,y]]`, each 0 to 255. A comma or spaces are
@@ -305,8 +338,19 @@ mod tests {
         assert_eq!(find_command("CATX"), None);
         assert_eq!(find_command("CA"), None);
         assert_eq!(find_command("BOGUS"), None);
-        assert_eq!(find_command("SAVE f 1900 2000"), None);
         assert_eq!(find_command("/prog"), None);
+    }
+
+    #[test]
+    fn the_mos_commands_that_this_interpreter_cannot_do_keep_their_abbreviations() {
+        assert_eq!(
+            find_command("SAVE f 1900 2000"),
+            Some((Command::Unsupported, " f 1900 2000"))
+        );
+        assert_eq!(find_command("L.x"), Some((Command::Unsupported, "x")));
+        assert_eq!(find_command("K.1"), Some((Command::NoEffect, "1")));
+        assert_eq!(find_command("TV255"), Some((Command::NoEffect, "255")));
+        assert_eq!(find_command("DR.0"), Some((Command::NoEffect, "0")));
     }
 
     #[test]
@@ -342,6 +386,15 @@ mod tests {
         assert_eq!(path_argument("\"sub\"  "), "sub");
         assert_eq!(path_argument("sub"), "sub");
         assert_eq!(path_argument(""), "");
+    }
+
+    #[test]
+    fn a_drive_argument_of_cat_is_the_working_directory() {
+        for drive in ["0", ":0", ":3", "1 "] {
+            assert_eq!(directory_argument(drive), "", "{drive:?}");
+        }
+        assert_eq!(directory_argument("10"), "10");
+        assert_eq!(directory_argument("sub"), "sub");
     }
 
     #[test]
