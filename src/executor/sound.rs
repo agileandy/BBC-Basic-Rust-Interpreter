@@ -116,6 +116,14 @@ impl Executor {
         }
     }
 
+    /// Empty the queue of one channel (0 to 3) and silence it: OSBYTE 21
+    /// with buffer 4 to 7 (issue #29).
+    pub fn flush_sound_channel(&mut self, channel: u8) {
+        if let Some(engine) = &self.sound.engine {
+            lock(engine).flush_channel(channel & 3);
+        }
+    }
+
     fn stop_output(&mut self) {
         if let Some(mut output) = self.sound.output.take() {
             output.stop();

@@ -483,6 +483,11 @@ pub enum Statement {
     /// INSTALL file$ - load a library file of procedures and functions
     /// (issue #185). The run loop executes it.
     Install { file: Expression },
+    /// A star command: the text after the `*` to the end of the line
+    /// (issue #29). `src/oscli` runs it.
+    StarCommand { text: String },
+    /// OSCLI command$ - run the text of a string as a star command (issue #29)
+    Oscli { command: Expression },
     /// MKDIR statement - make one directory (extension, not BBC BASIC)
     MakeDirectory { path: Expression },
     /// RMDIR statement - remove one empty directory (extension, not BBC BASIC)
@@ -1184,6 +1189,12 @@ pub fn parse_statement(line: &TokenizedLine) -> Result<Statement> {
 
         // VDU statement
         Token::Keyword(0xEF) => parse_vdu_statement(&tokens[1..], line.line_number),
+
+        // A star command and OSCLI (issue #29)
+        Token::StarCommand(text) => Ok(Statement::StarCommand { text: text.clone() }),
+        Token::Keyword(0xFF) => Ok(Statement::Oscli {
+            command: parse_expression(&tokens[1..])?,
+        }),
 
         // Extended statements (0xC8 prefix)
         Token::ExtendedKeyword(0xC8, extended_token) => match extended_token {

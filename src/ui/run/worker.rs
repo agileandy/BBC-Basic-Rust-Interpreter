@@ -399,6 +399,15 @@ impl Console for WorkerConsole {
         None
     }
 
+    fn flush_keys(&mut self) {
+        // Keep the other messages that came, and remove each key
+        let mut link = self.0.borrow_mut();
+        while let Ok(message) = link.input.try_recv() {
+            link.keep(message);
+        }
+        link.keys.clear();
+    }
+
     fn screen_mode(&mut self, mode: ScreenMode) {
         self.0.borrow_mut().change(ScreenChange::Mode(mode));
     }

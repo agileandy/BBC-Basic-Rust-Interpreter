@@ -1709,7 +1709,9 @@ fn error_number(error: &BBCBasicError) -> i32 {
         BBCBasicError::Arguments => 31,
         BBCBasicError::NoProc => 13,
         BBCBasicError::NoSuchFnProc(_) => 29,
-        BBCBasicError::FileNotFound(_) => 214,
+        BBCBasicError::FileNotFound(_) | BBCBasicError::DirectoryNotFound(_) => 214,
+        // The MOS error of a star command that it does not know (issue #29)
+        BBCBasicError::BadCommand => 254,
         BBCBasicError::ChannelNotOpen(_) => 222,
         BBCBasicError::TooManyOpenFiles => 192,
         // The EOF error of the Acorn filing systems is &DF (issue #157)

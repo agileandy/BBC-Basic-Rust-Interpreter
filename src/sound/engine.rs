@@ -298,8 +298,9 @@ impl SoundEngine {
         self.recorder = Some(recorder);
     }
 
-    /// MOS `clearSoundChannelBuffer` and `flushSoundBufferX`.
-    fn flush_channel(&mut self, channel: u8) {
+    /// MOS `clearSoundChannelBuffer` and `flushSoundBufferX`: empty the queue
+    /// of `channel` (0 to 3) and silence it. OSBYTE 21 uses it (issue #29).
+    pub fn flush_channel(&mut self, channel: u8) {
         self.silence(channel);
         self.send_pitch(channel, 0);
         let state = &mut self.channels[usize::from(channel)];
