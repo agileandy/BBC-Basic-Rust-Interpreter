@@ -627,10 +627,11 @@ impl RunPane {
     /// - During a run request, skip the line: the run comes first.
     /// - An empty line after an error of the editor program goes to the line
     ///   of the error in the edit mode.
-    /// - While the editor text has a fault, refuse each line that is not
-    ///   empty: each statement can call a PROC or FN of the program, so no
-    ///   typed line can run with a part of the program. Show the fault in
-    ///   the edit mode, as Ctrl-R does.
+    /// - While the editor text has a fault that the program cannot store,
+    ///   refuse each line that is not empty: each statement can call a PROC
+    ///   or FN of the program, so no typed line can run with a part of the
+    ///   program. Show the fault in the edit mode, as Ctrl-R does. A stored
+    ///   line that does not parse is not a part that is missing (issue #230).
     /// - If not, run the line with the program of the editor text.
     fn answer(&mut self, line: &str, ctx: &mut Context) -> Answer {
         if self.run_pending {
@@ -649,7 +650,7 @@ impl RunPane {
             return Answer::Run(None);
         }
         let (program, marks) = doc.to_program();
-        if let Some(mark) = marks.first() {
+        if let Some(mark) = marks.iter().find(|mark| !mark.stored) {
             self.edit_request = Some(mark.index);
             ctx.message = mark.message.clone();
             return Answer::Skip;

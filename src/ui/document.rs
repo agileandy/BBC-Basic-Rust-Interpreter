@@ -26,6 +26,10 @@ pub struct LineMark {
     pub index: usize,
     /// The BBC BASIC text of the fault
     pub message: String,
+    /// True if the program has the line, as at the prompt: a line with a
+    /// number that does not parse. The run gives its syntax error when it
+    /// gets to the line (issue #230).
+    pub stored: bool,
 }
 
 /// The program text, its file name and the mark for changes that are not
@@ -184,7 +188,9 @@ impl Document {
     /// Make the stored program from the text. Tokenize and parse each line,
     /// and give a mark for a line with a fault, a line with no number, and
     /// the second line with a number. A marked line, an empty line and a line
-    /// with only a number give no program line.
+    /// with only a number give no program line. The exception is a line with
+    /// a number that does not parse: the program stores it, as the prompt
+    /// does, and its mark is `stored`.
     pub fn to_program(&self) -> (ProgramStore, Vec<LineMark>) {
         self.to_program_cached(&mut LineCache::default())
     }
@@ -212,18 +218,31 @@ impl Document {
                 | Checked::Line(TokenizedLine {
                     line_number: number,
                     ..
-                }) if number.is_some_and(|n| !seen.insert(n)) => Some(format!(
-                    "Line number {} used twice",
-                    number.unwrap_or_default()
+                }) if number.is_some_and(|n| !seen.insert(n)) => Some((
+                    format!("Line number {} used twice", number.unwrap_or_default()),
+                    false,
                 )),
-                Checked::Fault { message, .. } => Some(message.clone()),
+                Checked::Fault {
+                    message,
+                    line: Some(tokenized),
+                    ..
+                } => {
+                    // The prompt also stores a line that does not parse
+                    program.store_line(tokenized.clone());
+                    Some((message.clone(), true))
+                }
+                Checked::Fault { message, .. } => Some((message.clone(), false)),
                 Checked::Line(tokenized) => {
                     program.store_line(tokenized.clone());
                     None
                 }
             };
-            if let Some(message) = fault {
-                marks.push(LineMark { index, message });
+            if let Some((message, stored)) = fault {
+                marks.push(LineMark {
+                    index,
+                    message,
+                    stored,
+                });
             }
         }
         (program, marks)
@@ -257,6 +276,8 @@ enum Checked {
     Fault {
         number: Option<u16>,
         message: String,
+        /// The tokenized line if it does not parse: the program stores it
+        line: Option<TokenizedLine>,
     },
     /// A correct line with a number
     Line(TokenizedLine),
@@ -273,14 +294,22 @@ fn check_line(line: &str) -> Checked {
     if text.is_empty() {
         return Checked::Empty;
     }
-    let fault = |number, message| Checked::Fault { number, message };
+    let fault = |message| Checked::Fault {
+        number: None,
+        message,
+        line: None,
+    };
     match tokenize(text) {
-        Err(e) => fault(None, error_text(&e, leading_number(text))),
+        Err(e) => fault(error_text(&e, leading_number(text))),
         Ok(tokenized) => match tokenized.line_number {
-            None => fault(None, NO_NUMBER.to_string()),
+            None => fault(NO_NUMBER.to_string()),
             Some(_) if tokenized.tokens.is_empty() => Checked::Empty,
             Some(number) => match parse_line(&tokenized) {
-                Err(e) => fault(Some(number), error_text(&e, Some(number))),
+                Err(e) => Checked::Fault {
+                    number: Some(number),
+                    message: error_text(&e, Some(number)),
+                    line: Some(tokenized),
+                },
                 Ok(_) => Checked::Line(tokenized),
             },
         },
@@ -389,7 +418,8 @@ mod tests {
             marks,
             [LineMark {
                 index: 1,
-                message: "Line number 10 used twice".to_string()
+                message: "Line number 10 used twice".to_string(),
+                stored: false
             }]
         );
         let line = program.get_line(10).unwrap();

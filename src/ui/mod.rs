@@ -371,10 +371,12 @@ impl App {
     }
 
     /// Ctrl-R: make the program from the text and run it in the run mode.
-    /// If a line has a fault, show the fault and its line in the edit mode.
+    /// If a line has a fault that the program cannot store, show the fault
+    /// and its line in the edit mode. A stored line that does not parse
+    /// gives its error when the run gets to it (issue #230).
     fn start_run(&mut self) {
         let (program, marks) = self.context.document.to_program();
-        if let Some(mark) = marks.first() {
+        if let Some(mark) = marks.iter().find(|mark| !mark.stored) {
             let (row, message) = (mark.index, mark.message.clone());
             self.set_mode(Mode::Edit);
             self.editor.go_to_line(&self.context.document, row);

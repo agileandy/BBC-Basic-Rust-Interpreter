@@ -294,7 +294,8 @@ fn a_run_in_progress_shows_in_the_edit_and_the_files_tabs() {
 
 #[test]
 fn a_refused_typed_line_leaves_one_prompt() {
-    let mut app = app_with("10 PRINT 1\n20 PRNT 2 +");
+    // A line with no number is not stored (a stored bad line runs: #230)
+    let mut app = app_with("10 PRINT 1\nPRNT 2 +");
     app.key(press(KeyCode::Tab));
     wait_for_prompt(&mut app);
     type_text(&mut app, "RUN");
@@ -315,7 +316,8 @@ fn a_refused_typed_line_leaves_one_prompt() {
 
 #[test]
 fn a_line_typed_after_a_refused_line_runs_on_the_same_prompt() {
-    let mut app = app_with("10 PRNT 1");
+    // A line with no number is not stored (a stored bad line runs: #230)
+    let mut app = app_with("PRINT 1");
     app.key(press(KeyCode::Tab));
     wait_for_prompt(&mut app);
     type_text(&mut app, "LIST");
@@ -323,12 +325,7 @@ fn a_line_typed_after_a_refused_line_runs_on_the_same_prompt() {
     assert!(app.wait_for_run(LIMIT));
     // Correct the fault, then go back to the run mode
     app.key(press(KeyCode::Home));
-    app.key(press(KeyCode::Right));
-    app.key(press(KeyCode::Right));
-    app.key(press(KeyCode::Right));
-    app.key(press(KeyCode::Right));
-    app.key(press(KeyCode::Right));
-    type_text(&mut app, "I");
+    type_text(&mut app, "10 ");
     assert_eq!(app.document().lines(), ["10 PRINT 1"]);
     app.key(press(KeyCode::Tab));
     type_text(&mut app, "LIST");
