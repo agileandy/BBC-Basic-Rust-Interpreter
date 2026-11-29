@@ -571,6 +571,9 @@ pub enum FunctionBody {
     Expression(Expression, Option<u32>),
     /// Multi-line function: the body starts after the DEF statement at this position
     Lines(Position),
+    /// A stored DEF FN line that does not parse, and its line key. A call
+    /// gives this syntax error (issue #228).
+    Invalid(BBCBasicError, u32),
 }
 
 /// Evaluates the `=expr` result of a multi-line function in the type that
@@ -3380,7 +3383,7 @@ impl Executor {
                             open.pop();
                             is_string
                         }
-                        FunctionBody::Lines(_) => false,
+                        FunctionBody::Lines(_) | FunctionBody::Invalid(..) => false,
                     },
                     _ => name == "STR$~",
                 }
@@ -4918,8 +4921,12 @@ impl Executor {
     /// defines the functions of the stored program again. A function that
     /// the user defined in immediate mode stays.
     pub fn clear_multi_line_functions(&mut self) {
-        self.functions
-            .retain(|_, function| !matches!(function.body, FunctionBody::Lines(_)));
+        self.functions.retain(|_, function| {
+            !matches!(
+                function.body,
+                FunctionBody::Lines(_) | FunctionBody::Invalid(..)
+            )
+        });
     }
 
     /// Clear the GOSUB, FOR, REPEAT and WHILE stacks (used at the start of a
@@ -5226,6 +5233,13 @@ impl Executor {
             .ok_or_else(|| BBCBasicError::NoSuchVariable(format!("Function {} not defined", name)))?
             .clone();
 
+        // A DEF line that does not parse gives its syntax error before the
+        // parameter count check (issue #228)
+        if let FunctionBody::Invalid(error, def_line) = &func.body {
+            self.function_error_line.get_or_insert(*def_line);
+            return Err(error.clone());
+        }
+
         // Check parameter count
         if args.len() != func.params.len() {
             return Err(BBCBasicError::Arguments);
@@ -5293,6 +5307,8 @@ impl Executor {
                 })?;
                 result.ok_or(BBCBasicError::BadCall)
             }
+            // `call_function_body` gives this error before the parameters
+            FunctionBody::Invalid(error, _) => Err(error.clone()),
         }
     }
 
