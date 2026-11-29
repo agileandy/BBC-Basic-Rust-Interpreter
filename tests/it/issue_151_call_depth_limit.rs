@@ -103,9 +103,14 @@ fn test_gosub_without_end_gives_no_room() {
 /// the end of a run
 type RunWithDepths = (Result<(), String>, String, (usize, usize, usize));
 
-/// Run the program in the library on a thread with a time limit of 5
-/// seconds. Give the result, the output and the loop stack depths at the
-/// end. Use it only for a program with no deep calls.
+/// The time limit of `run_with_depths`. It stops a loop with no end. The
+/// longest program (10,000 FOR lines) takes 1.6 s on an idle machine and
+/// more than 5 s when other full test runs are active (issue 227).
+const RUN_LIMIT_SECONDS: u64 = 30;
+
+/// Run the program in the library on a thread with a time limit of
+/// `RUN_LIMIT_SECONDS`. Give the result, the output and the loop stack
+/// depths at the end. Use it only for a program with no deep calls.
 fn run_with_depths(source: &[String]) -> RunWithDepths {
     let source = source.to_vec();
     let (sender, receiver) = mpsc::channel();
@@ -120,8 +125,8 @@ fn run_with_depths(source: &[String]) -> RunWithDepths {
         let _ = sender.send((result, executor.get_output().to_string(), depths));
     });
     receiver
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the program stops in 5 seconds")
+        .recv_timeout(Duration::from_secs(RUN_LIMIT_SECONDS))
+        .unwrap_or_else(|_| panic!("the program stops in {RUN_LIMIT_SECONDS} seconds"))
 }
 
 /// `run_with_depths` for program lines given as text
