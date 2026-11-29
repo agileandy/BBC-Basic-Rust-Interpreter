@@ -432,6 +432,16 @@ fn tokenize_text(source_line: &str, line_numbers: bool) -> Result<TokenizedLine>
                     if ch == '$' && keyword_map.contains_key(&word) {
                         break;
                     }
+                    // A name cannot start with a digit, so a keyword and a
+                    // digit end the word: GOTO40 is GOTO 40, as in the ROM
+                    // (issue #225). PROC1 and FN1 are names, so they continue.
+                    if chars.peek().is_some_and(char::is_ascii_digit)
+                        && keyword_map.contains_key(&word)
+                        && word != "PROC"
+                        && word != "FN"
+                    {
+                        break;
+                    }
                 } else {
                     break;
                 }
