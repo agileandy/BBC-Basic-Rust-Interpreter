@@ -422,6 +422,11 @@ fn tokenize_text(source_line: &str, line_numbers: bool) -> Result<TokenizedLine>
                 if ch.is_alphanumeric() || ch == '_' || ch == '%' || ch == '$' {
                     word.push(ch);
                     chars.next();
+                    // A `$` ends a name, so a keyword that ends in `$` ends
+                    // the word: CHR$65 is CHR$ 65, as in the ROM (issue #218)
+                    if ch == '$' && keyword_map.contains_key(&word) {
+                        break;
+                    }
                 } else {
                     break;
                 }
