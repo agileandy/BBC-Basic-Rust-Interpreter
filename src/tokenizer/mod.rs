@@ -215,10 +215,12 @@ fn tokenize_text(source_line: &str, line_numbers: bool) -> Result<TokenizedLine>
                 // `?addr=v` or `!addr=v` line writes to memory. A `'` line
                 // is a comment (issue 159). A `@%=v` line sets the print
                 // format (issue 166). A `*` line is a star command (issue #29).
+                // A `:` line starts with an empty statement (issue #220).
                 let next_is_statement = temp_chars
                     .peek()
                     .map(|c| {
-                        c.is_alphabetic() || matches!(c, '_' | '=' | '?' | '!' | '\'' | '@' | '*')
+                        c.is_alphabetic()
+                            || matches!(c, '_' | '=' | '?' | '!' | '\'' | '@' | '*' | ':')
                     })
                     .unwrap_or(false);
 
