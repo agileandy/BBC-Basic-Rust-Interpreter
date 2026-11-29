@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +12,9 @@ use std::time::Duration;
 use bbc_basic_interpreter::executor::{Console, Executor, Interrupt};
 use bbc_basic_interpreter::program::ProgramStore;
 use bbc_basic_interpreter::runner::run_program;
-use bbc_basic_interpreter::tokenizer::tokenize;
+use bbc_basic_interpreter::tokenizer::{detokenize, tokenize};
+use bbc_basic_interpreter::ui::App;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::common::{run_binary_read_first, run_in_dir, run_lines, run_with_limit};
 
@@ -366,4 +369,116 @@ fn star_fx_15_and_21_0_empty_the_key_buffer_of_the_console() {
 
     assert_eq!(run_program(&mut executor, &mut program), Ok(()));
     assert_eq!(flushes.load(Ordering::SeqCst), 3);
+}
+
+/// The text of `*HELP`.
+fn help_line() -> String {
+    format!("BBC BASIC Interpreter {}\n", env!("CARGO_PKG_VERSION"))
+}
+
+#[test]
+fn a_star_command_can_follow_repeat_with_no_colon() {
+    let (result, output) = run_with_limit(&["10 REPEAT *HELP", "20 UNTIL TRUE"]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, help_line());
+}
+
+#[test]
+fn a_star_command_can_be_the_handler_of_on_error() {
+    let (result, output) = run_with_limit(&[
+        "10 ON ERROR *HELP",
+        "20 IF E% END",
+        "30 E% = 1 : ERROR 1, \"x\"",
+    ]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, help_line());
+}
+
+#[test]
+fn a_star_command_can_follow_else_endif_and_otherwise_at_a_line_start() {
+    let (result, output) = run_with_limit(&[
+        "10 IF FALSE THEN",
+        "20 PRINT \"no\"",
+        "30 ELSE *HELP",
+        "40 ENDIF *HELP",
+        "50 CASE 2 OF",
+        "60 WHEN 1: PRINT \"one\"",
+        "70 OTHERWISE *HELP",
+        "80 ENDCASE",
+    ]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, help_line().repeat(3));
+}
+
+#[test]
+fn list_shows_a_star_command_after_repeat_and_on_error_as_typed() {
+    for line in ["10 REPEAT *HELP", "10 ON ERROR *FX 15"] {
+        let tokenized = tokenize(line).expect("line tokenizes");
+        assert_eq!(detokenize(&tokenized), Ok(line.to_string()));
+    }
+}
+
+#[test]
+fn star_cat_lists_program_files_with_an_extension_in_upper_case() {
+    let dir = temp_dir("upper_case");
+    fs::write(dir.join("GAME.BAS"), "10 PRINT 1\n").expect("file is written");
+    fs::write(dir.join("Tool.BBas"), "10 PRINT 1\n").expect("file is written");
+    fs::write(dir.join("notes.txt"), "x").expect("file is written");
+    let line = format!("10 *CAT {}", dir.display());
+    let (result, output) = run_lines(&[&line]);
+
+    assert_eq!(result, Ok(()));
+    assert!(output.contains("GAME.BAS"), "{}", output);
+    assert!(output.contains("Tool.BBas"), "{}", output);
+    assert!(!output.contains("notes.txt"), "{}", output);
+    assert!(output.contains("2 file(s)"), "{}", output);
+}
+
+/// The environment variable that gives the project directory to the child
+/// run of `ide_save_after_star_dir_child`.
+const CHILD_DIR: &str = "BBC_ISSUE_29_IDE_DIR";
+
+/// Ctrl-S in the IDE saves to the file that it opened, also after a program
+/// changed the working directory with *DIR. The test changes the working
+/// directory, so it runs in a child process of this test binary.
+#[test]
+fn the_ide_saves_to_the_opened_file_after_star_dir() {
+    let dir = temp_dir("ide_save");
+    fs::create_dir(dir.join("sub")).expect("subdirectory is made");
+    let status = Command::new(std::env::current_exe().expect("test binary path"))
+        .args([
+            "issue_29_star_commands::ide_save_after_star_dir_child",
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env(CHILD_DIR, &dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .status()
+        .expect("child test runs");
+
+    assert!(status.success(), "the child test failed");
+    assert!(dir.join("prog.bas").is_file(), "no save to the opened file");
+    assert!(!dir.join("sub").join("prog.bas").exists());
+}
+
+#[test]
+#[ignore = "the child run of the_ide_saves_to_the_opened_file_after_star_dir"]
+fn ide_save_after_star_dir_child() {
+    let dir = std::env::var_os(CHILD_DIR).expect("the parent test gives the directory");
+    std::env::set_current_dir(&dir).expect("the working directory changes");
+    let mut app = App::new(Some("prog.bas".to_string()));
+    app.paste("10 *DIR sub");
+    app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    assert!(app.wait_for_run(Duration::from_secs(5)), "the run ends");
+    assert!(std::env::current_dir().unwrap().ends_with("sub"));
+
+    app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+
+    assert!(app.message().starts_with("Saved"), "{}", app.message());
+    assert!(app.stop_worker(Duration::from_secs(5)));
 }

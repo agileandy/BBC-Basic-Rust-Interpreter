@@ -290,7 +290,7 @@ impl FilesPane {
     /// Save under a new name. The document then has that name.
     fn save_as(&mut self, path: &Path, ctx: &mut Context) {
         if save_document(path, ctx) {
-            ctx.document.set_file_name(Some(display_path(path)));
+            ctx.document.set_file(display_path(path), path);
             self.refresh(ctx);
             self.end_save();
         } else {
@@ -503,7 +503,9 @@ fn is_program_file(name: &str) -> bool {
 fn read_program(path: &Path) -> Result<Document, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("Cannot read {}: {}", short_name(path), e))?;
-    Ok(Document::from_text(Some(display_path(path)), &text))
+    let mut document = Document::from_text(None, &text);
+    document.set_file(display_path(path), path);
+    Ok(document)
 }
 
 /// The path for a typed name: in `dir` unless the name has a full path, and

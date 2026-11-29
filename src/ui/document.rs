@@ -9,9 +9,15 @@ use crate::program::ProgramStore;
 use crate::tokenizer::{detokenize, tokenize, TokenizedLine};
 use crate::BBCBasicError;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// The mark text for a line with no line number.
 const NO_NUMBER: &str = "No line number";
+
+/// The absolute path of a file name, from the working directory of now.
+fn absolute_path(file_name: &str) -> Option<PathBuf> {
+    std::path::absolute(file_name).ok()
+}
 
 /// A fault in one line of the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +34,9 @@ pub struct LineMark {
 pub struct Document {
     lines: Vec<String>,
     file_name: Option<String>,
+    /// The absolute path of the file. A save goes here, also after a program
+    /// changed the working directory with *DIR (issue #29).
+    path: Option<PathBuf>,
     changed: bool,
 }
 
@@ -36,6 +45,7 @@ impl Document {
     pub fn new(file_name: Option<String>) -> Self {
         Self {
             lines: vec![String::new()],
+            path: file_name.as_deref().and_then(absolute_path),
             file_name,
             changed: false,
         }
@@ -83,8 +93,22 @@ impl Document {
         self.file_name.as_deref()
     }
 
+    /// Give the file a name. Its absolute path comes from the working
+    /// directory of now.
     pub fn set_file_name(&mut self, file_name: Option<String>) {
+        self.path = file_name.as_deref().and_then(absolute_path);
         self.file_name = file_name;
+    }
+
+    /// Give the file a name for the status line and its path for a save.
+    pub fn set_file(&mut self, file_name: String, path: &Path) {
+        self.path = std::path::absolute(path).ok();
+        self.file_name = Some(file_name);
+    }
+
+    /// The absolute path of the file, if the document has a file name.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// True after a change that is not saved.
@@ -171,7 +195,7 @@ impl Document {
         let mut old = std::mem::take(&mut cache.0);
         let mut program = ProgramStore::new();
         // INSTALL searches the directory of the document file first (issue #186)
-        program.set_file(self.file_name.clone());
+        program.set_file(self.path.as_ref().map(|path| path.display().to_string()));
         let mut marks = Vec::new();
         let mut seen = HashSet::new();
         for (index, line) in self.lines.iter().enumerate() {

@@ -120,12 +120,20 @@ fn apostrophe_is_new_line(tokens: &[Token]) -> bool {
 }
 
 /// True if the next token starts a statement: at the start of the line, or
-/// after a colon, THEN or ELSE.
+/// after a colon, THEN, ELSE, REPEAT or ON ERROR. In the BASIC 2 ROM, the
+/// keyword table gives the start flag to ELSE, ERROR, LET and THEN, and
+/// REPEAT keeps the flag. ENDIF and OTHERWISE at the start of a line are
+/// also followed by a statement here (`parse_line`).
 fn starts_statement(tokens: &[Token]) -> bool {
-    matches!(
-        tokens.last(),
-        None | Some(Token::Separator(':') | Token::Keyword(0x8B | 0x8C))
-    )
+    match tokens {
+        [] | [Token::ExtendedKeyword(0xC8, 0xA5)] => true,
+        [Token::Identifier(word)] => word == "OTHERWISE",
+        [.., Token::Keyword(0xEE), Token::Keyword(0x85)] => true,
+        [.., last] => matches!(
+            last,
+            Token::Separator(':') | Token::Keyword(0x8B | 0x8C | 0xF5)
+        ),
+    }
 }
 
 /// Tokenize a BBC BASIC source line

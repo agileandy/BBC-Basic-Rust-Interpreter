@@ -30,7 +30,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -402,8 +402,15 @@ impl Console for WorkerConsole {
     fn flush_keys(&mut self) {
         // Keep the other messages that came, and remove each key
         let mut link = self.0.borrow_mut();
-        while let Ok(message) = link.input.try_recv() {
-            link.keep(message);
+        loop {
+            match link.input.try_recv() {
+                Ok(message) => link.keep(message),
+                Err(TryRecvError::Disconnected) => {
+                    link.closed = true;
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+            }
         }
         link.keys.clear();
     }
@@ -628,6 +635,29 @@ mod tests {
         assert_eq!(error_line("Division by zero at line 20"), Some(20));
         assert_eq!(error_line("Syntax error at line 10: x"), Some(10));
         assert_eq!(error_line("Escape"), None);
+    }
+
+    #[test]
+    fn flush_keys_removes_each_key_and_keeps_the_other_messages() {
+        let (mut link, _output, input) = link();
+        link.keys.push_back('a');
+        input.send(ToWorker::Key('b')).unwrap();
+        input.send(ToWorker::Run(ProgramStore::new())).unwrap();
+        let link = Rc::new(RefCell::new(link));
+        WorkerConsole(Rc::clone(&link)).flush_keys();
+        let link = link.borrow();
+        assert!(link.keys.is_empty());
+        assert!(link.run.is_some());
+        assert!(!link.closed);
+    }
+
+    #[test]
+    fn flush_keys_marks_a_closed_input_channel() {
+        let (link, _output, input) = link();
+        drop(input);
+        let link = Rc::new(RefCell::new(link));
+        WorkerConsole(Rc::clone(&link)).flush_keys();
+        assert!(link.borrow().closed);
     }
 
     #[test]

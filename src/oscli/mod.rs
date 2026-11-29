@@ -238,7 +238,9 @@ fn catalog_files(executor: &mut Executor, directory: &str) -> Result<()> {
         let filename = path.file_name();
         let filename_str = filename.to_string_lossy();
 
-        if filename_str.ends_with(".bbas") || filename_str.ends_with(".bas") {
+        // The extension matches in any letter case, such as GAME.BAS
+        let lower = filename_str.to_lowercase();
+        if lower.ends_with(".bbas") || lower.ends_with(".bas") {
             let metadata = path.metadata().map_err(disk_error)?;
 
             let size = metadata.len();
