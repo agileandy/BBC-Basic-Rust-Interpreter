@@ -47,22 +47,69 @@ impl Console for InterruptWhenReading {
     }
 }
 
-/// Run the program with a console that gives `kind` at each read. Give the
-/// result and the text of the console. The time limit of 5 seconds stops a
-/// program that loops.
+/// Run the program with a console that gives `kind` at each read.
 fn run_reading(source: &[&str], kind: Interrupt) -> (Result<(), String>, String) {
+    run_on(source, move |text| {
+        Box::new(InterruptWhenReading {
+            text,
+            kind,
+            reading: false,
+            quit: false,
+        })
+    })
+}
+
+/// A console that keeps the text and gives one Escape after the first
+/// write: the Escape comes during the statement that writes.
+struct EscapeAfterFirstWrite {
+    text: Arc<Mutex<String>>,
+    escape: Option<bool>,
+}
+
+impl Console for EscapeAfterFirstWrite {
+    fn write(&mut self, text: &str) {
+        self.text.lock().unwrap().push_str(text);
+        self.escape.get_or_insert(true);
+    }
+    fn clear(&mut self) {}
+    fn read_line(&mut self) -> Option<String> {
+        None
+    }
+    fn read_key(&mut self, _limit: Option<Duration>) -> Option<char> {
+        None
+    }
+    fn interrupt(&mut self) -> Option<Interrupt> {
+        match self.escape {
+            Some(true) => {
+                self.escape = Some(false);
+                Some(Interrupt::Escape)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Run the program with an Escape after the first write.
+fn run_escape_after_write(source: &[&str]) -> (Result<(), String>, String) {
+    run_on(source, |text| {
+        Box::new(EscapeAfterFirstWrite { text, escape: None })
+    })
+}
+
+/// Run the program with the console that `console` makes. Give the result
+/// and the text of the console. The time limit of 5 seconds stops a program
+/// that loops.
+fn run_on(
+    source: &[&str],
+    console: impl FnOnce(Arc<Mutex<String>>) -> Box<dyn Console> + Send + 'static,
+) -> (Result<(), String>, String) {
     let lines: Vec<String> = source.iter().map(|line| line.to_string()).collect();
     let text = Arc::new(Mutex::new(String::new()));
     let console_text = Arc::clone(&text);
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let mut executor = Executor::new();
-        executor.set_console(Box::new(InterruptWhenReading {
-            text: console_text,
-            kind,
-            reading: false,
-            quit: false,
-        }));
+        executor.set_console(console(console_text));
         let mut program = ProgramStore::new();
         for line in &lines {
             program.store_line(tokenize(line).expect("line tokenizes"));
@@ -135,4 +182,24 @@ fn a_real_error_with_no_quit_is_unchanged() {
     let (result, text) = run_reading(&[HANDLER, "20 PRINT 1/0"], Interrupt::Quit);
     assert_eq!(result, Ok(()));
     assert_eq!(text, "trapped 18\n");
+}
+
+/// The statement writes, the Escape comes, and then the statement fails
+const FAILS_AFTER_WRITE: &str = "20 PRINT \"x\"; 1/0";
+
+#[test]
+fn an_escape_during_a_statement_that_fails_gives_err_17_to_the_handler() {
+    let (result, text) =
+        run_escape_after_write(&[HANDLER, FAILS_AFTER_WRITE, "30 PRINT \"not here\""]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(text, "xtrapped 17\n");
+}
+
+#[test]
+fn an_escape_during_a_statement_that_fails_with_no_handler_stops_with_escape() {
+    let (result, text) = run_escape_after_write(&[FAILS_AFTER_WRITE, "30 PRINT \"not here\""]);
+
+    assert_eq!(result, Err("Escape at line 20".to_string()));
+    assert_eq!(text, "x");
 }

@@ -1040,10 +1040,16 @@ fn run_lines(
             Err(error) => error,
         };
         // After a Quit in a wait for a key, the rest of the statement ran
-        // with no key. Its error is not real: stop with no error (issue #226)
-        if executor.take_interrupt() == Some(Interrupt::Quit) {
-            return Ok(RunOutcome::Quit);
-        }
+        // with no key. Its error is not real: stop with no error (issue #226).
+        // An Escape that came during the statement wins over its error, as
+        // at the next stop check.
+        let error = match (executor.take_interrupt(), error) {
+            (Some(Interrupt::Quit), _) => return Ok(RunOutcome::Quit),
+            (Some(Interrupt::Escape), StepError::Runtime(_) | StepError::RuntimeAt(..)) => {
+                StepError::Runtime(BBCBasicError::Escape)
+            }
+            (_, error) => error,
+        };
         let step_line = match &error {
             StepError::RuntimeAt(_, line) => *line,
             _ => line_number,
