@@ -201,3 +201,4 @@ mod issue_212_sound_drain_at_exit;
 mod issue_29_star_commands;
 mod issue_213_shell_command;
 mod issue_217_bad_program_number;
+mod issue_218_function_no_bracket;
