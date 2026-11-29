@@ -194,6 +194,8 @@ fn run_interpreter(recorder: Option<WavRecorder>, allow_shell: bool) {
     println!("Type 'EXIT' to quit, 'HELP' for help\n");
 
     let mut executor = Executor::new();
+    // The text goes to stdout only, so that a long run keeps no copy
+    executor.set_keep_output(false);
     executor.set_allow_shell(allow_shell);
     // The first SOUND opens the audio device, or writes a note to stderr
     executor.set_sound_output(sound::factory(Box::new(io::stderr())));

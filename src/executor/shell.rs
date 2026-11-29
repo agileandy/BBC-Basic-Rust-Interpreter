@@ -23,9 +23,6 @@ pub(super) struct ShellState {
     error: String,
     /// The longest time that a command can run
     limit: Duration,
-    /// True: with no console, the SHELL statement writes to the output
-    /// buffer, as PRINT does (for tests). False: to stdout at once.
-    capture: bool,
 }
 
 impl Default for ShellState {
@@ -35,7 +32,6 @@ impl Default for ShellState {
             status: 0,
             error: String::new(),
             limit: shell::TIME_LIMIT,
-            capture: false,
         }
     }
 }
@@ -71,7 +67,7 @@ impl Watch for ExecutorWatch<'_> {
     /// a new line at column 0.
     fn output(&mut self, text: &str) {
         let text: String = text.chars().filter(|&c| !is_hidden_control(c)).collect();
-        if self.executor.console.0.is_none() && !self.executor.shell.capture {
+        if self.executor.console.0.is_none() && !self.executor.keep_output {
             self.executor.write_to_stdout(&text);
             return;
         }
@@ -90,13 +86,6 @@ impl Executor {
     /// Permit the shell forms (`--allow-shell`). The default is false.
     pub fn set_allow_shell(&mut self, allowed: bool) {
         self.shell.allowed = allowed;
-    }
-
-    /// With no console, write the output of the SHELL statement to the
-    /// output buffer, as PRINT does, and not only to stdout. For tests: the
-    /// buffer grows with each line.
-    pub fn capture_shell_output(&mut self) {
-        self.shell.capture = true;
     }
 
     /// Change the time limit of a command. The default is 30 seconds.

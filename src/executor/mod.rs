@@ -761,6 +761,10 @@ pub struct Executor {
     key_queue: VecDeque<char>,
     // Output buffer (for testing)
     output: String,
+    // True: with no console, write_text keeps a copy of the text in the
+    // output buffer. The prompt sets false, so that a long run does not
+    // grow the buffer (issue #219).
+    keep_output: bool,
     // Column of the print position: 0 after a newline, updated by print_output
     column: usize,
     // True while PRINT# formats its items: a real value gets all its digits,
@@ -826,6 +830,7 @@ impl Executor {
             input_queue: VecDeque::new(),
             key_queue: VecDeque::new(),
             output: String::new(),
+            keep_output: true,
             column: 0,
             exact_reals: false,
             screen_mode: ScreenMode::from_number(0).expect("mode 0 is in the mode table"),
@@ -1481,13 +1486,16 @@ impl Executor {
 
     /// Show text with no change to the print column: to the console, or to
     /// the output buffer in test mode and to stdout in production. The
-    /// commands of the prompt (LIST, LVAR and the others) use it.
+    /// commands of the prompt (LIST, LVAR and the others) use it. With
+    /// `set_keep_output(false)`, the buffer gets no copy.
     pub fn write_text(&mut self, text: &str) {
         if let Some(console) = self.console.0.as_mut() {
             console.write(text);
             return;
         }
-        self.output.push_str(text);
+        if self.keep_output {
+            self.output.push_str(text);
+        }
         #[cfg(not(test))]
         {
             print!("{}", text);
@@ -1541,6 +1549,14 @@ impl Executor {
     /// run, because the command loop prints its messages with no count.
     pub fn reset_column(&mut self) {
         self.column = 0;
+    }
+
+    /// Keep a copy of the text that has no console in the output buffer
+    /// (true, the default for the library and the tests), or only write it
+    /// to stdout (false, for the prompt, issue #219). The SHELL statement
+    /// output obeys the same setting.
+    pub fn set_keep_output(&mut self, keep: bool) {
+        self.keep_output = keep;
     }
 
     /// Get output buffer (for testing)

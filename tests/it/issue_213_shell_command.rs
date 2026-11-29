@@ -36,7 +36,6 @@ fn run_program_with(
     thread::spawn(move || {
         let mut executor = Executor::new();
         executor.set_allow_shell(allow);
-        executor.capture_shell_output();
         if let Some(limit) = limit {
             executor.set_shell_time_limit(limit);
         }
@@ -621,11 +620,13 @@ fn test_a_pending_quit_keeps_the_values_of_the_last_command() {
 
 #[test]
 fn test_shell_statement_with_no_console_does_not_keep_the_output() {
-    // No capture: the text goes to stdout at once, and not to the buffer
+    // Prompt mode (issue #219): the text goes to stdout at once, and not to
+    // the buffer
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let mut executor = Executor::new();
         executor.set_allow_shell(true);
+        executor.set_keep_output(false);
         let mut program = ProgramStore::new();
         program.store_line(tokenize("10 SHELL \"printf k15\"").expect("line tokenizes"));
         let result = run_program(&mut executor, &mut program);
