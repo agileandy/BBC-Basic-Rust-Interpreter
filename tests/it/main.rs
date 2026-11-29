@@ -214,3 +214,4 @@ mod issue_215_python_script;
 mod issue_226_quit_hides_error;
 mod issue_228_syntax_error_at_run;
 mod issue_231_next_extra_text;
+mod issue_230_ide_bad_line_runs;

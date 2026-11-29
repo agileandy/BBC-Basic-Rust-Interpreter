@@ -346,9 +346,10 @@ fn a_typed_program_line_does_not_stay_after_the_next_typed_line() {
 
 #[test]
 fn a_typed_line_with_a_fault_in_the_text_is_refused_and_goes_to_the_fault() {
-    // K1: a typed line must not run or list a part of the program
+    // K1: a typed line must not run or list a part of the program. A line
+    // with no number is not stored (a stored bad line runs: issue #230).
     for typed in ["RUN", "LIST", "GOTO 30", "PRINT 2"] {
-        let mut app = app_with("10 PRINT 1\n20 PRNT 2 +\n30 PRINT 3");
+        let mut app = app_with("10 PRINT 1\nPRNT 2 +\n30 PRINT 3");
         app.key(press(KeyCode::Tab));
         type_text(&mut app, typed);
         app.key(press(KeyCode::Enter));
@@ -479,7 +480,8 @@ fn cls_clears_the_pane() {
 
 #[test]
 fn ctrl_r_with_a_fault_goes_to_the_line_in_edit_and_does_not_run() {
-    let mut app = app_with("10 PRINT 1\n20 PRINT (\n30 END");
+    // A tokenizer fault: the program cannot store the line (issue #230)
+    let mut app = app_with("10 PRINT 1\n20 PRINT \\\n30 END");
     app.key(press(KeyCode::Tab));
     app.key(ctrl('r'));
     assert_eq!(app.mode(), Mode::Edit);
