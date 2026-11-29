@@ -9,7 +9,7 @@
 //! flush them). An Escape flushes them, as the MOS does when BASIC
 //! acknowledges the Escape (OSBYTE 126, MOS 1.20 chapter 15, section 4).
 
-use super::Executor;
+use super::{Executor, Interrupt};
 use crate::error::{BBCBasicError, Result};
 use crate::parser::Expression;
 use crate::sound::{
@@ -150,7 +150,9 @@ impl Executor {
     }
 
     /// SOUND channel, amplitude, pitch, duration. A SOUND to a full queue
-    /// waits until a place is free, and an Escape stops the wait.
+    /// waits until a place is free. An Escape stops the wait with the error
+    /// Escape. A Quit stops the wait with no error: the Quit stays, and the
+    /// run loop then ends the program (issue #216).
     pub(super) fn execute_sound(
         &mut self,
         channel: &Expression,
@@ -172,9 +174,12 @@ impl Executor {
                 }
                 engine.set_waiting(true);
             }
-            if self.take_interrupt().is_some() {
+            if let Some(interrupt) = self.take_interrupt() {
                 lock(&engine).set_waiting(false);
-                return Err(BBCBasicError::Escape);
+                return match interrupt {
+                    Interrupt::Escape => Err(BBCBasicError::Escape),
+                    Interrupt::Quit => Ok(()),
+                };
             }
             std::thread::sleep(WAIT_STEP);
         }
