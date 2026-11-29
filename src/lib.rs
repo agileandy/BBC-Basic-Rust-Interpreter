@@ -151,6 +151,9 @@ pub mod error {
         ShellTimeLimit,
         // A signal (SIGSTOP) stopped the command of SHELL$ or SHELL (issue #213)
         ShellStopped,
+        // The script of PYTHON$ failed or Python did not start, with the
+        // detail (issue #215)
+        PythonError(String),
         // The Escape key stopped the program. ERR 17 (issue #171).
         Escape,
 
@@ -224,6 +227,7 @@ pub mod error {
                 BBCBasicError::ShellRefused => write!(f, "Shell command refused"),
                 BBCBasicError::ShellTimeLimit => write!(f, "Shell time limit"),
                 BBCBasicError::ShellStopped => write!(f, "Shell command stopped"),
+                BBCBasicError::PythonError(detail) => write!(f, "Python error: {}", detail),
                 BBCBasicError::Escape => write!(f, "Escape"),
                 BBCBasicError::BadCall => write!(f, "Bad call"),
                 BBCBasicError::UserError { message, .. } => write!(f, "{}", message),

@@ -1,6 +1,7 @@
 //! SHELL$, SHELL, SHELLSTATUS and SHELLERROR$: run a host command (an
-//! extension, issue #213). Each form first checks the permission
-//! `--allow-shell`. With no permission, no process starts.
+//! extension, issue #213). PYTHON$: run a Python script (issue #215). Each
+//! form first checks the permission `--allow-shell`. With no permission, no
+//! process starts.
 //!
 //! A variable or an array with one of these names has priority, so that old
 //! programs do not change (the rule of issue #140).
@@ -9,8 +10,22 @@ use super::Executor;
 use crate::error::{BBCBasicError, Result};
 use crate::executor::{Interrupt, ShellAnswer};
 use crate::parser::Expression;
-use crate::shell::{self, CtrlC, End, Mode, Watch};
+use crate::shell::{self, CtrlC, End, Ended, Mode, Watch};
+use std::io;
+use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
+
+/// The result of a command that did not give an error.
+enum Ran {
+    /// The command ended by itself. Its status and its error output are
+    /// in the shell state.
+    Exited(Ended),
+    /// A Quit stopped the command, or a pending Quit started no process
+    Quit,
+    /// The command did not start
+    NotStarted(io::Error),
+}
 
 /// The permission and the values of the last command.
 #[derive(Debug)]
@@ -141,6 +156,11 @@ impl Executor {
         name == "SHELL$" && !self.variables.has_array(name)
     }
 
+    /// Tell if `name(...)` is a call of PYTHON$ (issue #215).
+    pub(super) fn is_python_call(&self, name: &str) -> bool {
+        name == "PYTHON$" && !self.variables.has_array(name)
+    }
+
     /// Tell if `name` is SHELLSTATUS, and not a variable.
     pub(super) fn is_shell_status(&self, name: &str) -> bool {
         name == "SHELLSTATUS" && !self.variables.has_variable(name)
@@ -193,21 +213,94 @@ impl Executor {
         self.run_shell(&command, Mode::Stream).map(|_| ())
     }
 
-    /// Run `/bin/sh -c command`, keep its status and its error output, and
-    /// give its standard output (empty in `Mode::Stream`). Escape stops the
-    /// command with the error Escape. A Quit stops the command with no
-    /// error: the Quit stays, and the run loop then ends the program.
+    /// PYTHON$(script$, input$): run the script with `python3`, or with the
+    /// program in `BBCBASIC_PYTHON`, give it the input text and give its
+    /// standard output with one final new line removed (issue #215). The
+    /// path of the script is relative to the current directory.
+    pub(super) fn eval_python_function(&mut self, args: &[Expression]) -> Result<String> {
+        self.check_shell()?;
+        let [script, input] = args else {
+            return Err(BBCBasicError::SyntaxError {
+                message: "PYTHON$ requires 2 arguments".to_string(),
+                line: None,
+            });
+        };
+        let script = self.eval_string(script)?;
+        let input = self.eval_string(input)?;
+        // No process starts for a script that is not there. The status is
+        // the status of python3 for a file that it cannot open.
+        if let Err(error) = std::fs::metadata(&script) {
+            self.shell.status = 2;
+            self.shell.error = error.to_string();
+            return Err(match error.kind() {
+                io::ErrorKind::NotFound => BBCBasicError::FileNotFound(script),
+                _ => BBCBasicError::PythonError(format!("{}: {}", script, error)),
+            });
+        }
+        let program = std::env::var_os("BBCBASIC_PYTHON")
+            .filter(|program| !program.is_empty())
+            .unwrap_or_else(|| "python3".into());
+        let mut command = Command::new(&program);
+        // python3 reads an argument that starts with "-" as an option
+        if script.starts_with('-') {
+            command.arg(Path::new(".").join(&script));
+        } else {
+            command.arg(&script);
+        }
+        // The question names the program that runs (issue #214)
+        let text = format!("{} {}", program.to_string_lossy(), script);
+        match self.run_command(command, &text, Some(input.as_bytes()), Mode::Collect)? {
+            Ran::Exited(ended) if ended.status == 0 => Ok(ended.stdout),
+            Ran::Exited(ended) => {
+                let detail = match self.shell.error.lines().rev().find(|line| !line.is_empty()) {
+                    Some(line) => line.to_string(),
+                    None => match ended.signal {
+                        Some(signal) => format!("stopped by signal {}", signal),
+                        None => format!("exit status {}", ended.status),
+                    },
+                };
+                Err(BBCBasicError::PythonError(detail))
+            }
+            Ran::Quit => Ok(String::new()),
+            Ran::NotStarted(error) => Err(BBCBasicError::PythonError(format!(
+                "cannot start {}: {}",
+                program.to_string_lossy(),
+                error
+            ))),
+        }
+    }
+
+    /// Run `/bin/sh -c command` and give its standard output (empty in
+    /// `Mode::Stream`). If the shell does not start, SHELLSTATUS is 127.
     fn run_shell(&mut self, command: &str, mode: Mode) -> Result<String> {
+        match self.run_command(shell::sh(command), command, None, mode)? {
+            Ran::Exited(ended) => Ok(ended.stdout),
+            Ran::Quit | Ran::NotStarted(_) => Ok(String::new()),
+        }
+    }
+
+    /// Run the command, with the input text if there is one, and keep its
+    /// status and its error output. Escape stops the command with the error
+    /// Escape. A Quit stops the command with no error: the Quit stays, and
+    /// the run loop then ends the program.
+    /// `text` is the command in the question of the console (issue #214).
+    fn run_command(
+        &mut self,
+        command: Command,
+        text: &str,
+        input: Option<&[u8]>,
+        mode: Mode,
+    ) -> Result<Ran> {
         self.check_shell()?;
         // A pending interrupt starts no process: an earlier command of the
         // same statement can have stopped at a Quit, which stays
         match self.take_interrupt() {
             Some(Interrupt::Escape) => return Err(BBCBasicError::Escape),
-            Some(Interrupt::Quit) => return Ok(String::new()),
+            Some(Interrupt::Quit) => return Ok(Ran::Quit),
             None => {}
         }
-        if !self.confirm_command(command)? {
-            return Ok(String::new());
+        if !self.confirm_command(text)? {
+            return Ok(Ran::Quit);
         }
         let limit = self.shell.limit;
         // The prompt has no console: Ctrl-C must stop the command, not the
@@ -218,25 +311,28 @@ impl Executor {
             interrupt: None,
             ctrl_c,
         };
-        let ended = shell::run(shell::sh(command), limit, mode, &mut watch);
+        let ended = match input {
+            Some(input) => shell::run_with_input(command, input, limit, mode, &mut watch),
+            None => shell::run(command, limit, mode, &mut watch),
+        };
         let interrupt = watch.interrupt;
         // The old action of SIGINT comes back here
         drop(watch);
-        let ended = match ended {
+        let mut ended = match ended {
             Ok(ended) => ended,
-            // The shell did not start: the status of sh for a missing command
+            // The command did not start: the status of sh for a missing command
             Err(error) => {
                 self.shell.status = 127;
                 self.shell.error = error.to_string();
-                return Ok(String::new());
+                return Ok(Ran::NotStarted(error));
             }
         };
         self.shell.status = ended.status;
-        self.shell.error = ended.stderr;
+        self.shell.error = std::mem::take(&mut ended.stderr);
         match ended.end {
-            End::Exited => Ok(ended.stdout),
+            End::Exited => Ok(Ran::Exited(ended)),
             End::TimeLimit => Err(BBCBasicError::ShellTimeLimit),
-            End::Stopped if interrupt == Some(Interrupt::Quit) => Ok(String::new()),
+            End::Stopped if interrupt == Some(Interrupt::Quit) => Ok(Ran::Quit),
             End::Stopped => Err(BBCBasicError::Escape),
             End::TooLong => Err(BBCBasicError::StringTooLong),
             End::Suspended => Err(BBCBasicError::ShellStopped),

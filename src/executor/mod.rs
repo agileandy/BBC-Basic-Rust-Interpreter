@@ -3418,6 +3418,10 @@ impl Executor {
             Expression::ArrayAccess { name, indices } if self.is_shell_call(name) => {
                 self.eval_shell_function(indices)
             }
+            // PYTHON$(script$, input$) is an extension (issue #215)
+            Expression::ArrayAccess { name, indices } if self.is_python_call(name) => {
+                self.eval_python_function(indices)
+            }
             // REPORT$ is an extension. A variable named REPORT$ keeps its old meaning.
             Expression::Variable(name)
                 if name == "REPORT$" && self.variables.get_string_var(name).is_none() =>
