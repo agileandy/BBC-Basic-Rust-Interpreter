@@ -1143,7 +1143,12 @@ fn run_function_body(
     while let Some(position) = cursor.current {
         let line_number = position.line;
         let set = Rc::clone(&cursor.lines);
-        let item = set.item(position).ok_or(BBCBasicError::BadProgram)?;
+        // As in the BASIC 2 ROM, "Bad program" has no number and ON ERROR
+        // does not trap it (issue #217)
+        let Some(item) = set.item(position) else {
+            let message = BBCBasicError::BadProgram.to_string();
+            return abort_program(failure, line_number, BodyAbort::Fatal(message));
+        };
 
         let result = match step(executor, &mut cursor, item, position) {
             Ok(Flow::Next) => {
@@ -1727,7 +1732,6 @@ fn error_number(error: &BBCBasicError) -> i32 {
         // The number of BBC BASIC for Windows (issue #191)
         BBCBasicError::BadStructure => 56,
         BBCBasicError::SyntaxError { .. } => 16,
-        BBCBasicError::BadProgram => 254,
         BBCBasicError::NegativeRoot => 21,
         BBCBasicError::LogRange => 22,
         BBCBasicError::ExpRange => 24,
@@ -1799,5 +1803,34 @@ mod tests {
         let lines = ProgramLines::new(HashMap::new(), None);
 
         assert_eq!(lines.line_not_found(10), "Line 10 not found");
+    }
+
+    #[test]
+    fn bad_command_is_err_254_and_bad_program_is_not() {
+        assert_eq!(error_number(&BBCBasicError::BadCommand), 254);
+        assert_ne!(error_number(&BBCBasicError::BadProgram), 254);
+    }
+
+    /// No program gives a line with no item: each parsed line has a
+    /// statement. Only a line set that the test makes can have one.
+    #[test]
+    fn a_body_position_with_no_item_stops_the_run_with_bad_program() {
+        let items = HashMap::from([(30, vec![Item::Statement(Statement::Empty)]), (40, vec![])]);
+        let lines = RunLines::new(ProgramLines::new(items, None));
+        let failure = RefCell::new(BodyFailure::default());
+        let mut executor = Executor::new();
+        let mut evaluate = |_: &mut Executor, _: &Expression| Ok(());
+        let def_position = Position { line: 30, index: 0 };
+
+        let result =
+            run_function_body(&mut executor, &lines, &failure, def_position, &mut evaluate);
+
+        assert!(result.is_err());
+        let failure = failure.into_inner();
+        assert_eq!(failure.line, Some(40));
+        assert!(
+            matches!(&failure.abort, Some(BodyAbort::Fatal(message)) if message == "Bad program"),
+            "the run stops with the ROM message and no ON ERROR"
+        );
     }
 }
