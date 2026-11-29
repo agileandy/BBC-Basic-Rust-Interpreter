@@ -20,7 +20,7 @@
 
 use super::{Screen, ScreenChange};
 use crate::commands::{run_command, CommandOutcome};
-use crate::executor::{Console, CursorMove, Executor, Interrupt};
+use crate::executor::{Console, CursorMove, Executor, Interrupt, ShellAnswer};
 use crate::graphics::{GraphicsSystem, ScreenMode};
 use crate::program::ProgramStore;
 use crate::sound;
@@ -82,6 +82,63 @@ pub(super) enum FromWorker {
     },
     /// The picture of the canvas, or None if the mode has no graphics
     Picture(Option<Picture>),
+}
+
+/// The start and the end of the question before a host command (issue #214)
+const QUESTION: &str = "Run host command: ";
+const CHOICES: &str = "? Y=once A=all N=no";
+
+/// The Unicode format characters (general category Cf, Unicode 15.1), as
+/// ranges. A format character has no glyph, or it changes the direction of
+/// the text, so it can hide a part of a command.
+const FORMAT_CHARACTERS: &[(char, char)] = &[
+    ('\u{AD}', '\u{AD}'),
+    ('\u{600}', '\u{605}'),
+    ('\u{61C}', '\u{61C}'),
+    ('\u{6DD}', '\u{6DD}'),
+    ('\u{70F}', '\u{70F}'),
+    ('\u{890}', '\u{891}'),
+    ('\u{8E2}', '\u{8E2}'),
+    ('\u{180E}', '\u{180E}'),
+    ('\u{200B}', '\u{200F}'),
+    ('\u{202A}', '\u{202E}'),
+    ('\u{2060}', '\u{2064}'),
+    ('\u{2066}', '\u{206F}'),
+    ('\u{FEFF}', '\u{FEFF}'),
+    ('\u{FFF9}', '\u{FFFB}'),
+    ('\u{110BD}', '\u{110BD}'),
+    ('\u{110CD}', '\u{110CD}'),
+    ('\u{13430}', '\u{1343F}'),
+    ('\u{1BCA0}', '\u{1BCA3}'),
+    ('\u{1D173}', '\u{1D17A}'),
+    ('\u{E0001}', '\u{E0001}'),
+    ('\u{E0020}', '\u{E007F}'),
+];
+
+/// True for a format character (category Cf).
+fn is_format(c: char) -> bool {
+    FORMAT_CHARACTERS
+        .iter()
+        .any(|&(first, last)| (first..=last).contains(&c))
+}
+
+/// The question before the host command `command`, with all of the
+/// command: a long question wraps on the next rows, so that no part of the
+/// command is hidden. Each control character and each format character
+/// shows as "?", so that a carriage return, an escape code or a direction
+/// override cannot hide a part of the command.
+fn shell_question(command: &str) -> String {
+    let shown: String = command
+        .chars()
+        .map(|c| {
+            if c.is_control() || is_format(c) {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!("{QUESTION}{shown}{CHOICES}")
 }
 
 /// The shortest time between 2 pictures during a run: 30 in one second.
@@ -363,6 +420,41 @@ impl Link {
     }
 }
 
+impl Link {
+    /// Show the question before the host command `command` on a new line,
+    /// and wait for Y, A or N in each case (issue #214). Other keys do
+    /// nothing. Escape is N, and it gives no Escape error. At a Quit, give
+    /// Refuse: the Quit stays.
+    fn confirm_shell(&mut self, command: &str) -> ShellAnswer {
+        // A resize during the run: the new line check and the wrap of the
+        // question use the size of the pane now
+        self.fit();
+        self.new_line();
+        self.write(&shell_question(command));
+        let (answer, echo) = loop {
+            match self.next_key(None, false, None) {
+                KeyWait::Key(key) => match key.to_ascii_uppercase() {
+                    'Y' => break (ShellAnswer::Once, "Y"),
+                    'A' => break (ShellAnswer::Run, "A"),
+                    'N' => break (ShellAnswer::Refuse, "N"),
+                    _ => {}
+                },
+                KeyWait::TimeOut => {}
+                KeyWait::Stop if self.is_quit() => return ShellAnswer::Refuse,
+                KeyWait::Stop => {
+                    // Escape: the answer N, so that no Escape error comes
+                    self.flags.escape.store(false, Ordering::SeqCst);
+                    self.keys.clear();
+                    break (ShellAnswer::Refuse, "N");
+                }
+            }
+        };
+        self.write(echo);
+        self.write("\n");
+        answer
+    }
+}
+
 /// The console that the worker gives to its executor.
 struct WorkerConsole(Rc<RefCell<Link>>);
 
@@ -413,6 +505,12 @@ impl Console for WorkerConsole {
             }
         }
         link.keys.clear();
+    }
+
+    fn confirm_shell(&mut self, command: &str) -> ShellAnswer {
+        // A key typed before the question is not the answer
+        self.flush_keys();
+        self.0.borrow_mut().confirm_shell(command)
     }
 
     fn screen_mode(&mut self, mode: ScreenMode) {
@@ -660,6 +758,160 @@ mod tests {
         let link = Rc::new(RefCell::new(link));
         WorkerConsole(Rc::clone(&link)).flush_keys();
         assert!(link.borrow().closed);
+    }
+
+    /// The last text of a test, which stops the thread of the pane
+    const END: &str = "<end of test>";
+
+    /// Ask the question for `command` with a console of the link. A thread
+    /// acts as the pane: when the question shows, it gives `answer` to the
+    /// link. Give the answer of the console and the text that it showed.
+    fn confirm(
+        command: &str,
+        answer: impl FnOnce(&mpsc::Sender<ToWorker>, &Flags) + Send + 'static,
+    ) -> (ShellAnswer, String, Rc<RefCell<Link>>) {
+        let (link, output, input) = link();
+        let flags = Arc::clone(&link.flags);
+        let pane = std::thread::spawn(move || {
+            let mut text = String::new();
+            let mut answer = Some(answer);
+            while let Ok(message) = output.recv_timeout(Duration::from_secs(5)) {
+                if let FromWorker::Screen(ScreenChange::Text(part)) = message {
+                    if part == END {
+                        break;
+                    }
+                    text.push_str(&part);
+                    let asked = part.contains(QUESTION);
+                    if let Some(answer) = asked.then(|| answer.take()).flatten() {
+                        answer(&input, &flags);
+                        // A Quit sends no key: stop a wait for a key
+                        let _ = input.send(ToWorker::Wake);
+                    }
+                }
+            }
+            text
+        });
+        let link = Rc::new(RefCell::new(link));
+        let given = WorkerConsole(Rc::clone(&link)).confirm_shell(command);
+        link.borrow_mut()
+            .send(FromWorker::Screen(ScreenChange::Text(END.into())));
+        (given, pane.join().expect("the pane thread ends"), link)
+    }
+
+    fn keys(keys: &'static str) -> impl FnOnce(&mpsc::Sender<ToWorker>, &Flags) + Send {
+        move |input, _| {
+            for key in keys.chars() {
+                input.send(ToWorker::Key(key)).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn the_keys_y_a_and_n_in_each_case_give_their_answers() {
+        for (key, answer, echo) in [
+            ("y", ShellAnswer::Once, "Y"),
+            ("Y", ShellAnswer::Once, "Y"),
+            ("a", ShellAnswer::Run, "A"),
+            ("A", ShellAnswer::Run, "A"),
+            ("n", ShellAnswer::Refuse, "N"),
+            ("N", ShellAnswer::Refuse, "N"),
+        ] {
+            let (given, text, _) = confirm("echo hi", keys(key));
+            assert_eq!(given, answer, "key {key}");
+            assert!(
+                text.contains(&format!(
+                    "Run host command: echo hi? Y=once A=all N=no{echo}\n"
+                )),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_keys_do_nothing() {
+        let (given, _, _) = confirm("echo hi", keys("x\r q\x7fy"));
+        assert_eq!(given, ShellAnswer::Once);
+    }
+
+    #[test]
+    fn escape_is_the_answer_n_and_gives_no_escape_error() {
+        let (given, text, link) = confirm("echo hi", |input, flags| {
+            flags.escape.store(true, Ordering::SeqCst);
+            input.send(ToWorker::Wake).unwrap();
+        });
+        assert_eq!(given, ShellAnswer::Refuse);
+        assert!(text.contains("N=noN\n"), "{text:?}");
+        assert_eq!(WorkerConsole(link).interrupt(), None);
+    }
+
+    #[test]
+    fn a_quit_during_the_question_gives_no_and_stays() {
+        let (given, _, link) = confirm("echo hi", |_, flags| {
+            flags.quit.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(given, ShellAnswer::Refuse);
+        assert_eq!(WorkerConsole(link).interrupt(), Some(Interrupt::Quit));
+    }
+
+    #[test]
+    fn a_key_typed_before_the_question_is_not_the_answer() {
+        let (link, output, input) = link();
+        input.send(ToWorker::Key('a')).unwrap();
+        let link = Rc::new(RefCell::new(link));
+        link.borrow_mut().keys.push_back('a');
+        let pane = std::thread::spawn(move || {
+            while let Ok(message) = output.recv_timeout(Duration::from_secs(5)) {
+                if let FromWorker::Screen(ScreenChange::Text(part)) = message {
+                    if part.contains(QUESTION) {
+                        input.send(ToWorker::Key('y')).unwrap();
+                        return;
+                    }
+                }
+            }
+        });
+        let given = WorkerConsole(Rc::clone(&link)).confirm_shell("echo hi");
+        assert_eq!(given, ShellAnswer::Once);
+        pane.join().expect("the pane thread ends");
+    }
+
+    #[test]
+    fn the_question_shows_no_control_character_and_no_format_character() {
+        assert_eq!(
+            shell_question("ls caf\u{e9}"),
+            "Run host command: ls caf\u{e9}? Y=once A=all N=no"
+        );
+        // A carriage return or an escape code cannot hide the command
+        assert_eq!(
+            shell_question("rm x\rls\x1b"),
+            "Run host command: rm x?ls?? Y=once A=all N=no"
+        );
+        // Nor can a format character: a zero width space, a direction
+        // override or isolate, a byte order mark or a tag character
+        assert_eq!(
+            shell_question("a\u{200b}b\u{202e}c\u{2066}d\u{2069}e\u{feff}f\u{e0041}g\u{ad}h"),
+            "Run host command: a?b?c?d?e?f?g?h? Y=once A=all N=no"
+        );
+    }
+
+    #[test]
+    fn a_command_longer_than_the_width_shows_each_character() {
+        // The tail of a long command is not cut: it wraps on the next rows
+        let command = format!("echo{}; rm -rf ~/issue214", " ".repeat(300));
+        let (given, _, link) = confirm(&command, keys("y"));
+        assert_eq!(given, ShellAnswer::Once);
+        let link = link.borrow();
+        let screen = &link.screen;
+        assert!(command.len() > screen.width);
+        let shown: String = screen
+            .history
+            .iter()
+            .chain(&screen.grid)
+            .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.c))
+            .collect();
+        assert!(
+            shown.contains(&format!("{QUESTION}{command}{CHOICES}Y")),
+            "{shown:?}"
+        );
     }
 
     #[test]

@@ -14,7 +14,7 @@ mod structures;
 mod vdu;
 mod whole_array;
 
-pub use console::{Console, CursorMove, Interrupt};
+pub use console::{Console, CursorMove, Interrupt, ShellAnswer};
 pub use structures::Argument;
 use structures::MemberIndices;
 

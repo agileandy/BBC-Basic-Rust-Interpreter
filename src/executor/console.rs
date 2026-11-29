@@ -35,6 +35,18 @@ pub enum CursorMove {
     Home,
 }
 
+/// The answer of the user to the question before a host command (issue
+/// #214).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellAnswer {
+    /// Run this command. The next command asks again.
+    Once,
+    /// Run this command and each other command until the end of the run
+    Run,
+    /// Do not run the command: the error ERR 160
+    Refuse,
+}
+
 /// The screen and the keyboard of a front end.
 pub trait Console {
     /// Show program text. A line feed starts a new line, a carriage return
@@ -59,6 +71,13 @@ pub trait Console {
     /// Empty the buffer of the keys that came before a read: `*FX 15` and
     /// `*FX 21,0` (issue #29). The default does nothing.
     fn flush_keys(&mut self) {}
+
+    /// Ask the user to permit the host command `command` (issue #214). The
+    /// executor asks only with `--allow-shell`, and not after the answer
+    /// Run in the same run. The default gives Once: no question.
+    fn confirm_shell(&mut self, _command: &str) -> ShellAnswer {
+        ShellAnswer::Once
+    }
 
     /// MODE selected a screen mode. A clear of the screen comes after it.
     /// The default does nothing (issue #174).

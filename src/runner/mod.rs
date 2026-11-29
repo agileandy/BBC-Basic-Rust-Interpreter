@@ -568,6 +568,8 @@ pub fn run_program_with_outcome(
     executor.clear_variables();
     // RUN starts with no ON ERROR handler. CLEAR keeps the handler.
     executor.clear_error_handler();
+    // The next host command asks again (issue #214)
+    executor.reset_shell_answer();
     // RUN and CHAIN keep the libraries of INSTALL, as the manual says.
     // INSTALL searches the directory of the program file first (issue #186).
     executor.libraries_mut().set_program_file(program.file());
@@ -654,6 +656,8 @@ pub fn run_typed_line(
     // that a changed or deleted DEF does not keep an old position
     executor.clear_procedures();
     executor.clear_multi_line_functions();
+    // A typed line is a new run: the next host command asks again (issue #214)
+    executor.reset_shell_answer();
     executor.libraries_mut().set_program_file(program.file());
     executor.set_program_size(program.size_in_bytes());
     executor.reset_column();
@@ -1760,6 +1764,8 @@ fn error_number(error: &BBCBasicError) -> i32 {
         // The shell errors are extension errors. BBC BASIC does not use ERR 160
         // and ERR 161 (issue #213).
         BBCBasicError::ShellNotPermitted => 160,
+        // A refusal of the user is also no permission (issue #214)
+        BBCBasicError::ShellRefused => 160,
         BBCBasicError::ShellTimeLimit => 161,
         // ERR 162 is for issue #215 (Python)
         BBCBasicError::ShellStopped => 163,

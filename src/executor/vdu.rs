@@ -127,7 +127,7 @@ impl Executor {
 
     /// If the console has a text screen with rows, set the print column to
     /// the column of the console, and give true. Else give false.
-    fn follow_console_column(&mut self) -> bool {
+    pub(super) fn follow_console_column(&mut self) -> bool {
         let cursor = self.console.0.as_mut().and_then(|console| console.cursor());
         if let Some((column, _)) = cursor {
             self.column = column;

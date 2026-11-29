@@ -145,6 +145,8 @@ pub mod error {
         BadNote(String),
         // SHELL$, SHELL, SHELLSTATUS or SHELLERROR$ with no --allow-shell (issue #213)
         ShellNotPermitted,
+        // The user refused a host command in the IDE (issue #214)
+        ShellRefused,
         // A command of SHELL$ or SHELL ran for longer than the time limit (issue #213)
         ShellTimeLimit,
         // A signal (SIGSTOP) stopped the command of SHELL$ or SHELL (issue #213)
@@ -219,6 +221,7 @@ pub mod error {
                 BBCBasicError::ShellNotPermitted => {
                     write!(f, "Shell not permitted (start with --allow-shell)")
                 }
+                BBCBasicError::ShellRefused => write!(f, "Shell command refused"),
                 BBCBasicError::ShellTimeLimit => write!(f, "Shell time limit"),
                 BBCBasicError::ShellStopped => write!(f, "Shell command stopped"),
                 BBCBasicError::Escape => write!(f, "Escape"),
