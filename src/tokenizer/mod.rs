@@ -196,12 +196,15 @@ fn tokenize_text(source_line: &str, line_numbers: bool) -> Result<TokenizedLine>
                 }
             }
 
-            // Line numbers must be followed by whitespace AND start of statement
-            let has_whitespace = temp_chars
-                .peek()
-                .map(|c| c.is_whitespace())
-                .unwrap_or(false);
-            if has_whitespace {
+            // A statement can follow the line number with no space, as in
+            // BBC BASIC 2 (issue #224). An `E` that the number reader takes as
+            // an exponent (`10E3`, `1E`, `2E+2`) keeps the number a number.
+            let mut after_e = temp_chars.clone();
+            let is_exponent = after_e.next() == Some('E')
+                && after_e
+                    .next()
+                    .is_none_or(|c| c.is_ascii_digit() || matches!(c, '+' | '-'));
+            if !is_exponent {
                 // Skip whitespace
                 while temp_chars
                     .peek()
