@@ -1719,9 +1719,17 @@ fn parse_next_statement(tokens: &[Token], line_number: Option<u16>) -> Result<St
     while let Some((target, after)) = parse_loop_target(tokens, pos, line_number)? {
         variables.push(target);
         pos = after;
-        if matches!(tokens.get(pos), Some(Token::Separator(','))) {
-            pos += 1; // skip comma
+        if !matches!(tokens.get(pos), Some(Token::Separator(','))) {
+            break;
         }
+        pos += 1; // skip comma
+    }
+    // Text after the variables is a syntax error, as in BBC BASIC 2 (issue #231)
+    if pos != tokens.len() {
+        return Err(BBCBasicError::SyntaxError {
+            message: "Expected end of statement after NEXT".to_string(),
+            line: line_number,
+        });
     }
 
     Ok(Statement::Next { variables })
