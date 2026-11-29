@@ -23,6 +23,7 @@ pub mod oscli;
 pub mod parser;
 pub mod program;
 pub mod runner;
+pub mod shell;
 pub mod sound;
 pub mod tokenizer;
 pub mod ui;
@@ -142,6 +143,12 @@ pub mod error {
         // NOTE(name$) of a name that is not a note, or of a note out of the
         // range of SOUND, with the name (issue #211)
         BadNote(String),
+        // SHELL$, SHELL, SHELLSTATUS or SHELLERROR$ with no --allow-shell (issue #213)
+        ShellNotPermitted,
+        // A command of SHELL$ or SHELL ran for longer than the time limit (issue #213)
+        ShellTimeLimit,
+        // A signal (SIGSTOP) stopped the command of SHELL$ or SHELL (issue #213)
+        ShellStopped,
         // The Escape key stopped the program. ERR 17 (issue #171).
         Escape,
 
@@ -209,6 +216,11 @@ pub mod error {
                 BBCBasicError::SingularMatrix => write!(f, "Singular matrix"),
                 BBCBasicError::BadLibrary(detail) => write!(f, "Bad library: {}", detail),
                 BBCBasicError::BadNote(name) => write!(f, "Bad note: {}", name),
+                BBCBasicError::ShellNotPermitted => {
+                    write!(f, "Shell not permitted (start with --allow-shell)")
+                }
+                BBCBasicError::ShellTimeLimit => write!(f, "Shell time limit"),
+                BBCBasicError::ShellStopped => write!(f, "Shell command stopped"),
                 BBCBasicError::Escape => write!(f, "Escape"),
                 BBCBasicError::BadCall => write!(f, "Bad call"),
                 BBCBasicError::UserError { message, .. } => write!(f, "{}", message),

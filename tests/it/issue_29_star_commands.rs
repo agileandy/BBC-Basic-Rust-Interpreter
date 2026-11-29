@@ -175,6 +175,65 @@ fn no_text_goes_to_a_shell() {
     assert!(!marker.exists(), "a shell ran the command");
 }
 
+/// Run one line as a program with the shell permission of issue #213.
+fn run_with_shell_permission(line: &str) -> Result<(), String> {
+    let mut executor = Executor::new();
+    executor.set_allow_shell(true);
+    let mut program = ProgramStore::new();
+    program.store_line(tokenize(line).expect("line tokenizes"));
+    run_program(&mut executor, &mut program)
+}
+
+#[test]
+fn no_text_goes_to_a_shell_with_the_shell_permission() {
+    // Issue #213: --allow-shell permits SHELL$ and SHELL only. OSCLI and
+    // the star commands still start no process.
+    let dir = temp_dir("no_shell_allowed");
+    let marker = dir.join("made_by_shell");
+    for line in [
+        format!("10 OSCLI \"touch {}\"", marker.display()),
+        format!("10 *touch {}", marker.display()),
+    ] {
+        assert_eq!(
+            run_with_shell_permission(&line),
+            Err("Bad command at line 10".to_string()),
+            "{line}"
+        );
+        assert!(!marker.exists(), "a shell ran: {line}");
+    }
+
+    // The binary with the option, at the prompt and in a program
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bbc-basic-interpreter"))
+        .arg("--allow-shell")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("binary starts");
+    let input = format!(
+        "*touch {0}\nOSCLI \"touch {0}\"\n10 *touch {0}\nRUN\nEXIT\n",
+        marker.display()
+    );
+    std::io::Write::write_all(
+        &mut child.stdin.take().expect("stdin is piped"),
+        input.as_bytes(),
+    )
+    .expect("input is written");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while child.try_wait().expect("child status").is_none() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("interpreter did not stop within 5 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().expect("output is read");
+    let output = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.matches("Error: Bad command").count(), 3, "{output}");
+    assert!(!marker.exists(), "a shell ran the command");
+}
+
 #[test]
 fn memory_save_load_and_run_are_bad_commands() {
     for command in [

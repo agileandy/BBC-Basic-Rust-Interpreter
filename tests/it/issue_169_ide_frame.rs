@@ -293,7 +293,9 @@ fn unknown_argument_gives_the_usage_line_and_code_2() {
         assert_eq!(code, Some(2), "{args:?}");
         // The lines of the sound flags (issue #211) come after this line
         assert!(
-            stderr.starts_with("Usage: bbc-basic-interpreter [--no-sound] [--ide [file]]\n"),
+            stderr.starts_with(
+                "Usage: bbc-basic-interpreter [--no-sound] [--allow-shell] [--ide [file]]\n"
+            ),
             "{stderr}"
         );
         assert_eq!(stdout, "", "{args:?}");

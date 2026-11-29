@@ -421,9 +421,17 @@ pub struct RunPane {
     picture_area: Cell<(u16, u16)>,
     /// The width and the height in cells of the pane at the last draw
     pane_size: Cell<(u16, u16)>,
+    /// True with `--allow-shell`: the executor of the worker permits the
+    /// shell forms (issue #213)
+    allow_shell: bool,
 }
 
 impl RunPane {
+    /// Permit the shell forms in the executor of each new worker.
+    pub fn set_allow_shell(&mut self, allowed: bool) {
+        self.allow_shell = allowed;
+    }
+
     /// True if a program or a command runs.
     pub fn is_running(&self) -> bool {
         self.busy || self.starting
@@ -497,10 +505,11 @@ impl RunPane {
             Arc::clone(&flags),
             self.screen.clone(),
         );
+        let allow_shell = self.allow_shell;
         let spawned = thread::Builder::new()
             .name(WORKER_NAME.to_string())
             .stack_size(STACK_SIZE)
-            .spawn(move || worker::run_worker(link));
+            .spawn(move || worker::run_worker(link, allow_shell));
         match spawned {
             Ok(thread) => {
                 self.worker = Some(Worker {
@@ -1090,6 +1099,21 @@ mod tests {
                 ">"
             ]
         );
+    }
+
+    #[test]
+    fn the_shell_permission_of_the_pane_goes_to_the_worker() {
+        // Issue #213: --allow-shell in the IDE
+        for (allowed, shown) in [(false, "Shell not permitted"), (true, "issue213")] {
+            let mut ctx = context("10 PRINT SHELL$(\"echo issue\" + STR$(213))");
+            let mut pane = RunPane::default();
+            pane.set_allow_shell(allowed);
+            pane.start(ctx.program.clone(), &mut ctx);
+            assert!(pane.wait_for_run(&mut ctx, LIMIT));
+            let rows = text(&pane.screen);
+            assert!(rows.iter().any(|row| row.contains(shown)), "{rows:?}");
+            assert!(pane.stop(LIMIT));
+        }
     }
 
     #[test]

@@ -120,7 +120,8 @@ fn no_sound_flag_turns_the_sound_off_at_the_prompt_and_in_the_ide() {
             parse_options(args(list)),
             Ok(Options {
                 start,
-                no_sound: true
+                no_sound: true,
+                allow_shell: false,
             }),
             "{list:?}"
         );
@@ -133,7 +134,8 @@ fn with_no_flag_the_sound_is_on() {
         parse_options(args(&["--ide"])),
         Ok(Options {
             start: Start::Ide(None),
-            no_sound: false
+            no_sound: false,
+            allow_shell: false,
         })
     );
 }
@@ -142,7 +144,7 @@ fn with_no_flag_the_sound_is_on() {
 fn the_usage_line_shows_the_no_sound_flag() {
     assert_eq!(
         USAGE,
-        "Usage: bbc-basic-interpreter [--no-sound] [--ide [file]]"
+        "Usage: bbc-basic-interpreter [--no-sound] [--allow-shell] [--ide [file]]"
     );
     for list in [
         &["--no-sound", "--no-sound"][..],
