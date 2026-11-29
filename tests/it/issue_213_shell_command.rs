@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,6 +20,25 @@ use bbc_basic_interpreter::ui::{parse_options, Options, Start, USAGE};
 use crate::common::{run_binary_read_first, run_with_limit};
 
 const DENIED: &str = "Shell not permitted (start with --allow-shell)";
+
+/// A `sleep` duration that is unique to this test run and to each call
+/// (issue #222): the process number of the test binary and a counter. Each
+/// part has a fixed width, so that no marker is the start of a different one.
+pub(crate) fn unique_duration() -> String {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed) % 100;
+    format!("213.{:07}{count:02}", std::process::id())
+}
+
+/// True if a process with `sleep <duration>` in its command line runs.
+pub(crate) fn sleep_runs(duration: &str) -> bool {
+    let pattern = format!("sleep {}", duration.replace('.', "\\."));
+    let found = Command::new("pgrep")
+        .args(["-f", &pattern])
+        .output()
+        .expect("pgrep runs");
+    !found.stdout.is_empty()
+}
 
 /// Run the program on a thread with a time limit of 10 seconds. With
 /// `allow`, the executor has the shell permission. `limit` replaces the
@@ -267,9 +286,9 @@ fn test_the_function_stops_a_command_at_the_time_limit() {
 #[test]
 fn test_the_function_stops_a_pipeline_at_the_time_limit() {
     let start = Instant::now();
-    // A duration that no other test uses, so that pgrep finds only this one
+    let duration = unique_duration();
     let ended = shell::run(
-        shell::sh("sleep 213.25 | cat"),
+        shell::sh(&format!("sleep {duration} | cat")),
         Duration::from_secs(1),
         Mode::Collect,
         &mut || false,
@@ -279,14 +298,7 @@ fn test_the_function_stops_a_pipeline_at_the_time_limit() {
     // The pipes close at once: no wait for a process that kept a pipe open
     assert!(start.elapsed() < Duration::from_millis(1800));
     thread::sleep(Duration::from_millis(200));
-    let found = Command::new("pgrep")
-        .args(["-f", "sleep 213.25"])
-        .output()
-        .expect("pgrep runs");
-    assert!(
-        found.stdout.is_empty(),
-        "each command of the pipeline ended"
-    );
+    assert!(!sleep_runs(&duration), "each command of the pipeline ended");
 }
 
 #[test]
@@ -458,16 +470,14 @@ fn test_a_large_error_output_does_not_stop_the_command() {
 #[test]
 fn test_a_background_job_does_not_delay_the_result() {
     let start = Instant::now();
-    let (result, output) = run_allowed(&["10 PRINT SHELL$(\"sleep 213.75 & echo hi\")"]);
+    let duration = unique_duration();
+    let line = format!("10 PRINT SHELL$(\"sleep {duration} & echo hi\")");
+    let (result, output) = run_allowed(&[&line]);
     assert_eq!(result, Ok(()));
     assert_eq!(output, "hi\n");
     assert!(start.elapsed() < Duration::from_millis(800));
     thread::sleep(Duration::from_millis(200));
-    let found = Command::new("pgrep")
-        .args(["-f", "sleep 213.75"])
-        .output()
-        .expect("pgrep runs");
-    assert!(found.stdout.is_empty(), "the background job ended");
+    assert!(!sleep_runs(&duration), "the background job ended");
 }
 
 #[test]
@@ -550,9 +560,9 @@ fn test_ctrl_c_at_the_prompt_stops_the_command_and_not_the_interpreter() {
         output
     });
     let mut stdin = child.stdin.take().expect("stdin is piped");
-    // A duration that no other test uses, so that pgrep finds only this one
+    let duration = unique_duration();
     stdin
-        .write_all(b"SHELL \"sleep 213.9\"\n")
+        .write_all(format!("SHELL \"sleep {duration}\"\n").as_bytes())
         .expect("input is written");
     thread::sleep(Duration::from_millis(700));
     let sent = Command::new("kill")
@@ -577,11 +587,7 @@ fn test_ctrl_c_at_the_prompt_stops_the_command_and_not_the_interpreter() {
     let output = reader.join().expect("reader thread completes");
     assert!(output.contains("Escape"), "{output}");
     assert!(output.contains("still here"), "{output}");
-    let found = Command::new("pgrep")
-        .args(["-f", "sleep 213.9"])
-        .output()
-        .expect("pgrep runs");
-    assert!(found.stdout.is_empty(), "no child is left");
+    assert!(!sleep_runs(&duration), "no child is left");
 }
 
 // ---------------------------------------------------------------- review K14 to K16
