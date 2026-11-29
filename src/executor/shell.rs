@@ -23,6 +23,9 @@ pub(super) struct ShellState {
     error: String,
     /// The longest time that a command can run
     limit: Duration,
+    /// True: with no console, the SHELL statement writes to the output
+    /// buffer, as PRINT does (for tests). False: to stdout at once.
+    capture: bool,
 }
 
 impl Default for ShellState {
@@ -32,6 +35,7 @@ impl Default for ShellState {
             status: 0,
             error: String::new(),
             limit: shell::TIME_LIMIT,
+            capture: false,
         }
     }
 }
@@ -67,6 +71,10 @@ impl Watch for ExecutorWatch<'_> {
     /// a new line at column 0.
     fn output(&mut self, text: &str) {
         let text: String = text.chars().filter(|&c| !is_hidden_control(c)).collect();
+        if self.executor.console.0.is_none() && !self.executor.shell.capture {
+            self.executor.write_to_stdout(&text);
+            return;
+        }
         let mut lines = text.split('\n');
         if let Some(first) = lines.next() {
             self.executor.print_output(first);
@@ -82,6 +90,13 @@ impl Executor {
     /// Permit the shell forms (`--allow-shell`). The default is false.
     pub fn set_allow_shell(&mut self, allowed: bool) {
         self.shell.allowed = allowed;
+    }
+
+    /// With no console, write the output of the SHELL statement to the
+    /// output buffer, as PRINT does, and not only to stdout. For tests: the
+    /// buffer grows with each line.
+    pub fn capture_shell_output(&mut self) {
+        self.shell.capture = true;
     }
 
     /// Change the time limit of a command. The default is 30 seconds.
@@ -152,6 +167,13 @@ impl Executor {
     /// error: the Quit stays, and the run loop then ends the program.
     fn run_shell(&mut self, command: &str, mode: Mode) -> Result<String> {
         self.check_shell()?;
+        // A pending interrupt starts no process: an earlier command of the
+        // same statement can have stopped at a Quit, which stays
+        match self.take_interrupt() {
+            Some(Interrupt::Escape) => return Err(BBCBasicError::Escape),
+            Some(Interrupt::Quit) => return Ok(String::new()),
+            None => {}
+        }
         let limit = self.shell.limit;
         // The prompt has no console: Ctrl-C must stop the command, not the
         // interpreter
@@ -182,6 +204,24 @@ impl Executor {
             End::Stopped if interrupt == Some(Interrupt::Quit) => Ok(String::new()),
             End::Stopped => Err(BBCBasicError::Escape),
             End::TooLong => Err(BBCBasicError::StringTooLong),
+            End::Suspended => Err(BBCBasicError::ShellStopped),
         }
+    }
+
+    /// Write output of the SHELL statement to stdout at once, with no copy
+    /// in the output buffer, so that a large output uses no memory. Keep the
+    /// print column as PRINT does: CR and LF set it to 0.
+    fn write_to_stdout(&mut self, text: &str) {
+        use std::io::Write;
+        for c in text.chars() {
+            match c {
+                '\r' | '\n' => self.column = 0,
+                _ => self.column += 1,
+            }
+        }
+        let mut stdout = std::io::stdout().lock();
+        // A closed stdout is not an error of the program
+        let _ = stdout.write_all(text.as_bytes());
+        let _ = stdout.flush();
     }
 }

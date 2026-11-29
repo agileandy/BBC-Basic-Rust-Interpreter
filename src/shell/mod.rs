@@ -5,9 +5,9 @@
 //! `run`, and no other path starts a process.
 //!
 //! The child gets the current directory and the environment of the
-//! interpreter. Its standard input is closed. The child has its own process
-//! group, so that a stop ends each command of a pipeline and each
-//! background job. The poll loop reads the 2 output pipes with no block, so
+//! interpreter. Its standard input is closed. The child starts a new session
+//! with no controlling terminal, and its own process group, so that a stop
+//! ends each command of a pipeline and each background job. The poll loop reads the 2 output pipes with no block, so
 //! a full pipe does not stop the child, and no thread waits on a pipe.
 
 use std::io;
@@ -31,6 +31,8 @@ pub enum End {
     /// The standard output was longer than the string limit, so the
     /// command stopped (`Mode::Collect` only)
     TooLong,
+    /// A signal (SIGSTOP) stopped the child, so the command ended
+    Suspended,
 }
 
 /// What `run` does with the standard output.
@@ -311,19 +313,34 @@ mod unix {
     /// "\r\n", which does not count.
     const KEEP_LIMIT: usize = MAX_STRING_LENGTH + 2;
 
-    /// True if the child ended. The child stays a zombie (it is not
+    /// The state of the child that `child_state` sees.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum ChildState {
+        Running,
+        Exited,
+        /// A signal (SIGSTOP) stopped the child. It does not continue.
+        Suspended,
+    }
+
+    /// The state of the child. An ended child stays a zombie (it is not
     /// reaped), so that its process number, which is also the number of its
     /// process group, cannot go to a new process before `stop_group`.
-    pub(super) fn has_exited(child: &Child) -> io::Result<bool> {
+    pub(super) fn child_state(child: &Child) -> io::Result<ChildState> {
         let pid = libc::id_t::from(child.id());
         // SAFETY: an all-zero siginfo_t is valid. waitid writes only to it.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let flags = libc::WEXITED | libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT;
         loop {
             // SAFETY: `info` is a valid siginfo_t for the call to write
             if unsafe { libc::waitid(libc::P_PID, pid, &mut info, flags) } == 0 {
                 // With WNOHANG and no change, the structure stays zero
-                return Ok(info.si_signo == libc::SIGCHLD);
+                return Ok(if info.si_signo != libc::SIGCHLD {
+                    ChildState::Running
+                } else if info.si_code == libc::CLD_STOPPED {
+                    ChildState::Suspended
+                } else {
+                    ChildState::Exited
+                });
             }
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
@@ -413,8 +430,20 @@ mod unix {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
+            .stderr(Stdio::piped());
+        // A new session: a new process group (number = the child), and no
+        // controlling terminal. An open of /dev/tty then fails at once, and
+        // the terminal stop signals cannot stop a process of the group.
+        // SAFETY: setsid is async-signal-safe, and the closure uses no
+        // memory of the parent
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         let mut child = command.spawn()?;
         let result = watch_child(&mut child, limit, mode, watch);
         if result.is_err() {
@@ -467,19 +496,21 @@ mod unix {
             }
             if mode == Mode::Collect && stdout.len() > KEEP_LIMIT {
                 end = End::TooLong;
-            } else if has_exited(child)? {
-                // Stop the background jobs, so that their pipes close. The
-                // child is not reaped yet, so the group number is still its
-                // number.
-                stop_group(child);
-                exited = Some((child.wait()?, Instant::now() + CLOSE_WAIT));
-                continue;
-            } else if start.elapsed() >= limit {
-                end = End::TimeLimit;
-            } else if watch.stop() {
-                end = End::Stopped;
             } else {
-                continue;
+                match child_state(child)? {
+                    ChildState::Exited => {
+                        // Stop the background jobs, so that their pipes
+                        // close. The child is not reaped yet, so the group
+                        // number is still its number.
+                        stop_group(child);
+                        exited = Some((child.wait()?, Instant::now() + CLOSE_WAIT));
+                        continue;
+                    }
+                    ChildState::Suspended => end = End::Suspended,
+                    ChildState::Running if start.elapsed() >= limit => end = End::TimeLimit,
+                    ChildState::Running if watch.stop() => end = End::Stopped,
+                    ChildState::Running => continue,
+                }
             }
             stop_group(child);
             exited = Some((child.wait()?, Instant::now()));
@@ -510,9 +541,13 @@ mod unix {
 
 #[cfg(all(test, unix))]
 mod unix_tests {
-    use super::unix::has_exited;
-    use std::process::Command;
+    use super::unix::{child_state, ChildState};
+    use std::process::{Child, Command};
     use std::time::{Duration, Instant};
+
+    fn has_exited(child: &Child) -> std::io::Result<bool> {
+        child_state(child).map(|state| state == ChildState::Exited)
+    }
 
     #[test]
     fn the_exit_check_does_not_reap_the_child() {
@@ -520,7 +555,10 @@ mod unix_tests {
             .args(["-c", "sleep 0.2"])
             .spawn()
             .expect("sh starts");
-        assert!(!has_exited(&child).expect("waitid works"));
+        assert_eq!(
+            child_state(&child).expect("waitid works"),
+            ChildState::Running
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
         while !has_exited(&child).expect("waitid works") {
             assert!(Instant::now() < deadline, "the child ends");

@@ -23,7 +23,8 @@ const DENIED: &str = "Shell not permitted (start with --allow-shell)";
 
 /// Run the program on a thread with a time limit of 10 seconds. With
 /// `allow`, the executor has the shell permission. `limit` replaces the
-/// time limit of a command.
+/// time limit of a command. The output of the SHELL statement goes to the
+/// output buffer, as the text of PRINT does.
 fn run_program_with(
     source: &[&str],
     allow: bool,
@@ -35,6 +36,7 @@ fn run_program_with(
     thread::spawn(move || {
         let mut executor = Executor::new();
         executor.set_allow_shell(allow);
+        executor.capture_shell_output();
         if let Some(limit) = limit {
             executor.set_shell_time_limit(limit);
         }
@@ -581,6 +583,107 @@ fn test_ctrl_c_at_the_prompt_stops_the_command_and_not_the_interpreter() {
         .output()
         .expect("pgrep runs");
     assert!(found.stdout.is_empty(), "no child is left");
+}
+
+// ---------------------------------------------------------------- review K14 to K16
+
+#[test]
+fn test_a_pending_quit_starts_no_second_command() {
+    let path = marker("pending_quit");
+    let line = format!(
+        "10 IF SHELL$(\"sleep 5\") = \"\" THEN SHELL \"touch {}\"",
+        path.display()
+    );
+    let (result, _, start) = run_with_console(
+        &[&line, "20 PRINT \"after\""],
+        Interrupt::Quit,
+        Some(Duration::from_millis(300)),
+    );
+    assert_eq!(result, Ok(()));
+    assert!(start.elapsed() < Duration::from_secs(4));
+    thread::sleep(Duration::from_millis(200));
+    assert!(!path.exists(), "no process ran after the Quit");
+}
+
+#[test]
+fn test_a_pending_quit_keeps_the_values_of_the_last_command() {
+    // One expression, so the run loop does not check between the 2 calls.
+    // A second process, also one that stops at once, would set SHELLERROR$
+    // to its error output, which is empty.
+    let (result, writes, _) = run_with_console(
+        &["10 PRINT SHELL$(\"echo first >&2; sleep 5\") + SHELL$(\"true\") + SHELLERROR$"],
+        Interrupt::Quit,
+        Some(Duration::from_millis(300)),
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(joined(&writes), "first\n");
+}
+
+#[test]
+fn test_shell_statement_with_no_console_does_not_keep_the_output() {
+    // No capture: the text goes to stdout at once, and not to the buffer
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut executor = Executor::new();
+        executor.set_allow_shell(true);
+        let mut program = ProgramStore::new();
+        program.store_line(tokenize("10 SHELL \"printf k15\"").expect("line tokenizes"));
+        let result = run_program(&mut executor, &mut program);
+        let _ = sender.send((result, executor.get_output().to_string()));
+    });
+    let (result, output) = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the program stops in 10 seconds");
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "");
+}
+
+#[test]
+fn test_binary_shows_a_partial_line_of_the_shell_statement_in_sequence() {
+    let output = run_binary_with(
+        &["--allow-shell"],
+        "SHELL \"printf 'abc'\"\nPRINT \"|\"\nSHELL \"printf 'p1\\rp2\\n'\"\nEXIT\n",
+    );
+    assert!(output.contains("> abc> |\n"), "{output:?}");
+    assert!(output.contains("p1\rp2\n"), "{output:?}");
+}
+
+#[test]
+fn test_a_command_that_reads_the_terminal_fails_at_once() {
+    // The command has no controlling terminal, so the open fails and the
+    // command does not stop for 30 seconds
+    let start = Instant::now();
+    let (result, output) = run_allowed(&[
+        "10 A$ = SHELL$(\"read x < /dev/tty\")",
+        "20 PRINT SHELLSTATUS <> 0",
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output.trim(), "-1");
+    assert!(start.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn test_a_terminal_stop_signal_does_not_stop_the_command() {
+    // The command has its own session, so its process group is orphaned,
+    // and the system discards SIGTSTP, SIGTTIN and SIGTTOU (POSIX). This is
+    // the signal that a read of the terminal gives to a background group.
+    let (result, output) = run_allowed(&["10 PRINT SHELL$(\"kill -TSTP $$; echo after\")"]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "after\n");
+}
+
+#[test]
+fn test_a_stopped_command_gives_err_163() {
+    let start = Instant::now();
+    let (result, _) = run_allowed(&["10 A$ = SHELL$(\"kill -STOP $$; echo never\")"]);
+    assert_eq!(result, error_at_10("Shell command stopped"));
+    assert!(start.elapsed() < Duration::from_secs(3));
+    let (result, output) = run_allowed(&[
+        "10 ON ERROR PRINT REPORT$; \" \"; STR$(ERR) : END",
+        "20 SHELL \"kill -STOP $$\"",
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "Shell command stopped 163\n");
 }
 
 // ---------------------------------------------------------------- old names

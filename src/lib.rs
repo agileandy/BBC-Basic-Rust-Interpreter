@@ -147,6 +147,8 @@ pub mod error {
         ShellNotPermitted,
         // A command of SHELL$ or SHELL ran for longer than the time limit (issue #213)
         ShellTimeLimit,
+        // A signal (SIGSTOP) stopped the command of SHELL$ or SHELL (issue #213)
+        ShellStopped,
         // The Escape key stopped the program. ERR 17 (issue #171).
         Escape,
 
@@ -218,6 +220,7 @@ pub mod error {
                     write!(f, "Shell not permitted (start with --allow-shell)")
                 }
                 BBCBasicError::ShellTimeLimit => write!(f, "Shell time limit"),
+                BBCBasicError::ShellStopped => write!(f, "Shell command stopped"),
                 BBCBasicError::Escape => write!(f, "Escape"),
                 BBCBasicError::BadCall => write!(f, "Bad call"),
                 BBCBasicError::UserError { message, .. } => write!(f, "{}", message),

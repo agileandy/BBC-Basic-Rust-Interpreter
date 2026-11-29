@@ -1757,6 +1757,8 @@ fn error_number(error: &BBCBasicError) -> i32 {
         // and ERR 161 (issue #213).
         BBCBasicError::ShellNotPermitted => 160,
         BBCBasicError::ShellTimeLimit => 161,
+        // ERR 162 is for issue #215 (Python)
+        BBCBasicError::ShellStopped => 163,
         // The number that the statement ERROR gives (issue #201)
         BBCBasicError::UserError { number, .. } => i32::from(*number),
         _ => 255,
