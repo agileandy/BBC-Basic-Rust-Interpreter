@@ -1129,7 +1129,7 @@ mod tests {
     fn answer_question(pane: &mut RunPane, ctx: &mut Context, command: &str, key: char) {
         let question = format!("Run host command: {command}? Y=once A=all N=no");
         let deadline = Instant::now() + LIMIT;
-        while !text(&pane.screen).iter().any(|row| *row == question) {
+        while !text(&pane.screen).contains(&question) {
             assert!(Instant::now() < deadline, "the question shows");
             let output = &pane.worker.as_ref().expect("a worker").output;
             let message = output.recv_timeout(LIMIT).expect("a message");
