@@ -122,7 +122,11 @@ fn main() {
         if wav.is_some() {
             usage_exit();
         }
-        std::process::exit(ui::main(file_name, options.allow_shell));
+        std::process::exit(ui::main(
+            file_name,
+            options.allow_shell,
+            options.shell_time_limit,
+        ));
     }
 
     let recorder = match wav
@@ -138,13 +142,13 @@ fn main() {
     };
 
     let on_thread = recorder.clone();
-    let allow_shell = options.allow_shell;
+    let (allow_shell, limit) = (options.allow_shell, options.shell_time_limit);
     if let Err(error) = run_on_thread(INTERPRETER_STACK_SIZE, move || {
-        run_interpreter(on_thread, allow_shell)
+        run_interpreter(on_thread, allow_shell, limit)
     }) {
         // Deep calls can then overflow the smaller stack of the main thread
         eprintln!("Warning: no thread with a 64 MiB stack ({error}), so the main thread runs the interpreter");
-        run_interpreter(recorder, allow_shell);
+        run_interpreter(recorder, allow_shell, limit);
     }
 }
 
@@ -188,8 +192,9 @@ fn run_on_thread(stack_size: usize, run: impl FnOnce() + Send + 'static) -> io::
 /// Read and run lines until EXIT, QUIT or the end of input, then wait for
 /// the queued notes to end. With a recorder, record the sound, and at the
 /// end close the file. With `allow_shell`, a program can run a host
-/// command (issue #213).
-fn run_interpreter(recorder: Option<WavRecorder>, allow_shell: bool) {
+/// command (issue #213). `limit` replaces the time limit of a host command
+/// (issue #232).
+fn run_interpreter(recorder: Option<WavRecorder>, allow_shell: bool, limit: Option<Duration>) {
     println!("BBC BASIC Interpreter v0.1.0");
     println!("Type 'EXIT' to quit, 'HELP' for help\n");
 
@@ -197,6 +202,9 @@ fn run_interpreter(recorder: Option<WavRecorder>, allow_shell: bool) {
     // The text goes to stdout only, so that a long run keeps no copy
     executor.set_keep_output(false);
     executor.set_allow_shell(allow_shell);
+    if let Some(limit) = limit {
+        executor.set_shell_time_limit(limit);
+    }
     // The first SOUND opens the audio device, or writes a note to stderr
     executor.set_sound_output(sound::factory(Box::new(io::stderr())));
     if let Some(recorder) = &recorder {

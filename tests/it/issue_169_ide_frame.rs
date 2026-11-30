@@ -294,7 +294,7 @@ fn unknown_argument_gives_the_usage_line_and_code_2() {
         // The lines of the sound flags (issue #211) come after this line
         assert!(
             stderr.starts_with(
-                "Usage: bbc-basic-interpreter [--no-sound] [--allow-shell] [--ide [file]]\n"
+                "Usage: bbc-basic-interpreter [--no-sound] [--allow-shell [--shell-time-limit seconds]] [--ide [file]]\n"
             ),
             "{stderr}"
         );
