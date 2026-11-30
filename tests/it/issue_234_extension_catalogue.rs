@@ -15,8 +15,7 @@ use crate::common::run_with_limit;
 /// matches of the parser, the executor and `src/matrix/mod.rs`.
 ///
 /// `STRING$` and `REPORT$` are also in the BBC BASIC manual, so the entries
-/// of issue #233 keep them with no mark. `SQRT` is in the executor, but a
-/// program cannot call it: `SQRT(16)` gives "Array".
+/// of issue #233 keep them with no mark.
 const EXTENSION_NAMES: &[&str] = &[
     // JSON text
     "LOADJSON$",
