@@ -37,10 +37,12 @@ cargo run --release
 # Start the terminal IDE, with an optional program file
 ./target/release/bbc-basic-interpreter --ide examples/sinewave.bas
 
-# Options: open no audio device, record the sound, permit host commands
+# Options: open no audio device, record the sound, permit host commands,
+# give each host command 120 seconds
 ./target/release/bbc-basic-interpreter --no-sound
 ./target/release/bbc-basic-interpreter --sound-wav tune.wav
 ./target/release/bbc-basic-interpreter --allow-shell --ide
+./target/release/bbc-basic-interpreter --allow-shell --shell-time-limit 120
 ```
 
 ### Terminal IDE
@@ -80,7 +82,7 @@ These extensions start programs on the host computer, so they are off by default
 
 - `out$ = SHELL$("command")` runs `/bin/sh -c command` and gives its output, with the final new line removed. `SHELL "command"` shows the output as it comes. `SHELLSTATUS` gives the exit status of the last command (127 for a command that is not there), and `SHELLERROR$` gives its error output.
 - `out$ = PYTHON$("script.py", input$)` runs `python3` (or the program in `BBCBASIC_PYTHON`) with the script, and gives `input$` on its standard input. No shell is used. JSON text is the convention for structured data: see `examples/python_stats.bas` and `examples/python/stats.py`. A script that fails gives "Python error", `ERR` 162, with the last line of its error output.
-- A command has 30 seconds, then it stops with "Shell time limit", `ERR` 161. Escape stops it with `ERR` 17. The output of `SHELL$` has the string limit of 65535 characters.
+- A command has 30 seconds, then it stops with "Shell time limit", `ERR` 161. `--shell-time-limit seconds` changes the limit to a whole number from 1 to 86400, at the prompt and in the IDE. The option needs `--allow-shell`, and a bad value gives the usage line. Escape stops it with `ERR` 17. The output of `SHELL$` has the string limit of 65535 characters.
 - A command has no terminal, so it cannot ask for a password: `sudo` or a git prompt fails at once. A command that a signal stops gives "Shell command stopped", `ERR` 163. When the command ends, its background jobs stop too.
 - In the IDE, the first host command of each run shows the full command and asks: Y runs it once, A runs each command of the run, and N or Escape refuses with "Shell command refused", `ERR` 160. The question is on its own line, so text that a `PRINT` wrote before it stays on the line above. The prompt mode asks nothing.
 
