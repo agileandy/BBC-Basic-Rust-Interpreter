@@ -10,9 +10,10 @@ use bbc_basic_interpreter::ui::assist::catalogue::{entries, find, not_listed, En
 
 use crate::common::run_with_limit;
 
-/// The keywords that the parser finds by their place on the line. They are
-/// not tokens (issues #107 and #185).
-const POSITION_KEYWORDS: &[&str] = &["OF", "WHEN", "OTHERWISE", "ENDCASE", "INSTALL"];
+/// The keywords that are not tokens. The parser finds OF, WHEN, OTHERWISE,
+/// ENDCASE and INSTALL by their place on the line (issues #107 and #185).
+/// The executor finds SUMLEN by its name before `(` (issue #188).
+const POSITION_KEYWORDS: &[&str] = &["OF", "WHEN", "OTHERWISE", "ENDCASE", "INSTALL", "SUMLEN"];
 
 /// The token names of the 4 tokenizer tables.
 fn token_names() -> HashSet<String> {
@@ -230,6 +231,33 @@ fn mid_dollar_has_its_arguments_in_order() {
 
     assert_eq!(mid.forms[0].syntax, "MID$(string$, start [, length])");
     assert_eq!(mid.forms[0].args, ["string$", "start", "length"]);
+}
+
+#[test]
+fn the_array_functions_have_their_forms() {
+    let sum = find("SUM").expect("SUM is in the catalogue");
+    let sumlen = find("SUMLEN").expect("SUMLEN is in the catalogue");
+    let modulus = find("MOD").expect("MOD is in the catalogue");
+
+    assert_eq!(sum.kind, Kind::Function);
+    assert_eq!(sum.forms[0].syntax, "SUM(array())");
+    assert_eq!(sumlen.kind, Kind::Function);
+    assert_eq!(sumlen.forms[0].syntax, "SUMLEN(array$())");
+    assert!(modulus.forms.iter().any(|f| f.syntax == "MOD(array())"));
+    assert!(!not_listed_names().contains("SUM"));
+}
+
+#[test]
+fn the_array_function_forms_run() {
+    let (result, output) = run_with_limit(&[
+        "10 DIM A(2), A$(1)",
+        "20 A() = 1, 2, 3",
+        "30 A$(0) = \"ab\": A$(1) = \"c\"",
+        "40 PRINT SUM(A()); \" \"; SUMLEN(A$()); \" \"; MOD(A()) ^ 2",
+    ]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(output.trim(), "6 3 14");
 }
 
 /// Put the value of each argument in the place of its name, and remove the

@@ -102,7 +102,6 @@ static NOT_LISTED: &[(&str, &str)] = &[
     ("MOUSE", "Unknown extended statement"),
     ("OLD", "Unknown statement: the command is not available"),
     ("OVERLAY", "Unknown extended statement"),
-    ("SUM", "Not available: not a function of the parser"),
     ("SYS", "Unknown extended statement"),
     ("TEMPO", "Not supported on the BBC Micro"),
     (
@@ -589,8 +588,8 @@ static ENTRIES: &[Entry] = &[
     entry(
         "MOD",
         Operator,
-        &[form("MOD", &[])],
-        "The remainder of an integer division",
+        &[form("MOD", &[]), form("MOD(array())", &["array()"])],
+        "Integer remainder, or the modulus of a numeric array",
     ),
     entry(
         "MODE",
@@ -900,6 +899,18 @@ static ENTRIES: &[Entry] = &[
         Function,
         &[form("STRING$(count, string$)", &["count", "string$"])],
         "A string repeated a number of times",
+    ),
+    entry(
+        "SUM",
+        Function,
+        &[form("SUM(array())", &["array()"])],
+        "The total of a numeric array, or a string array joined",
+    ),
+    entry(
+        "SUMLEN",
+        Function,
+        &[form("SUMLEN(array$())", &["array$()"])],
+        "The total length of the strings of a string array",
     ),
     entry(
         "SWAP",
