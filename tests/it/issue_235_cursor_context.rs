@@ -111,6 +111,13 @@ fn a_space_after_the_first_word_is_an_expression_with_no_word() {
 }
 
 #[test]
+fn the_letters_of_a_hex_number_are_no_word() {
+    assert_eq!(at_end("10 X = &AB").word, None);
+    assert_eq!(at_end("10 X = &FF").word, None);
+    assert_eq!(at_end("10 X = A").word, word(7, "A"));
+}
+
+#[test]
 fn the_word_keeps_a_type_suffix_and_digits_and_underscores() {
     assert_eq!(at_end("10 PRINT my_val2$").word, word(9, "my_val2$"));
     assert_eq!(at_end("10 PRINT count%").word, word(9, "count%"));

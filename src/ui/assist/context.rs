@@ -85,7 +85,8 @@ pub fn context(line: &str, col: usize) -> Context {
     }
 }
 
-/// The word in progress: the name characters directly before `col`.
+/// The word in progress: the name characters directly before `col`. A name
+/// directly after a `.`, a digit or the `&` of a hex number is no word.
 fn word_before(chars: &[char], col: usize) -> Option<Word> {
     let mut start = col;
     if start > 0 && matches!(chars[start - 1], '$' | '%' | '#') {
@@ -98,7 +99,7 @@ fn word_before(chars: &[char], col: usize) -> Option<Word> {
     while start < end && chars[start].is_ascii_digit() {
         start += 1;
     }
-    if start == end || (start > 0 && matches!(chars[start - 1], '.' | '0'..='9')) {
+    if start == end || (start > 0 && matches!(chars[start - 1], '.' | '&' | '0'..='9')) {
         return None;
     }
     Some(Word {
