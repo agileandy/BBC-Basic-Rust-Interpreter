@@ -424,12 +424,21 @@ pub struct RunPane {
     /// True with `--allow-shell`: the executor of the worker permits the
     /// shell forms (issue #213)
     allow_shell: bool,
+    /// The time limit of a host command from `--shell-time-limit`, or None
+    /// for the default (issue #232)
+    shell_time_limit: Option<Duration>,
 }
 
 impl RunPane {
     /// Permit the shell forms in the executor of each new worker.
     pub fn set_allow_shell(&mut self, allowed: bool) {
         self.allow_shell = allowed;
+    }
+
+    /// Give the time limit of a host command to the executor of each new
+    /// worker. None keeps the default.
+    pub fn set_shell_time_limit(&mut self, limit: Option<Duration>) {
+        self.shell_time_limit = limit;
     }
 
     /// True if a program or a command runs.
@@ -505,11 +514,11 @@ impl RunPane {
             Arc::clone(&flags),
             self.screen.clone(),
         );
-        let allow_shell = self.allow_shell;
+        let (allow_shell, limit) = (self.allow_shell, self.shell_time_limit);
         let spawned = thread::Builder::new()
             .name(WORKER_NAME.to_string())
             .stack_size(STACK_SIZE)
-            .spawn(move || worker::run_worker(link, allow_shell));
+            .spawn(move || worker::run_worker(link, allow_shell, limit));
         match spawned {
             Ok(thread) => {
                 self.worker = Some(Worker {
@@ -1123,6 +1132,28 @@ mod tests {
             assert!(rows.iter().any(|row| row.contains(shown)), "{rows:?}");
             assert!(pane.stop(LIMIT));
         }
+    }
+
+    #[test]
+    fn the_shell_time_limit_of_the_pane_goes_to_the_worker() {
+        // Issue #232: --shell-time-limit in the IDE
+        let mut ctx = context("10 SHELL \"sleep 5\"");
+        let mut pane = RunPane::default();
+        pane.set_allow_shell(true);
+        pane.set_shell_time_limit(Some(Duration::from_secs(1)));
+        pane.start(ctx.program.clone(), &mut ctx);
+        answer_question(&mut pane, &mut ctx, "sleep 5", 'y');
+        let start = Instant::now();
+        assert!(pane.wait_for_run(&mut ctx, LIMIT));
+        let elapsed = start.elapsed();
+        let rows = text(&pane.screen);
+        assert!(
+            rows.iter()
+                .any(|row| row == "Error: Shell time limit at line 10"),
+            "{rows:?}"
+        );
+        assert!(elapsed < Duration::from_secs(4), "{elapsed:?}");
+        assert!(pane.stop(LIMIT));
     }
 
     /// Show the messages of the worker until the question for `command`

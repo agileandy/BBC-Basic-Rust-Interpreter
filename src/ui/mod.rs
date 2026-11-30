@@ -33,7 +33,10 @@ use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 
 /// The usage line for an argument that is not known.
-pub const USAGE: &str = "Usage: bbc-basic-interpreter [--no-sound] [--allow-shell] [--ide [file]]";
+pub const USAGE: &str = "Usage: bbc-basic-interpreter [--no-sound] [--allow-shell [--shell-time-limit seconds]] [--ide [file]]";
+
+/// The largest value of `--shell-time-limit`: one day in seconds.
+const MAX_SHELL_TIME_LIMIT: u64 = 86_400;
 
 /// The start mode, the sound flag and the shell permission, from the
 /// arguments.
@@ -44,25 +47,52 @@ pub struct Options {
     pub no_sound: bool,
     /// `--allow-shell`: permit a program to run a host command (issue #213)
     pub allow_shell: bool,
+    /// `--shell-time-limit <seconds>`: the time limit of a host command, or
+    /// None for the default (issue #232)
+    pub shell_time_limit: Option<Duration>,
 }
 
-/// Read the arguments after the binary name. `--no-sound` and
-/// `--allow-shell` can be at any position, one time each. The other
+/// Read the arguments after the binary name. `--no-sound`,
+/// `--allow-shell` and `--shell-time-limit <seconds>` can be at any
+/// position, one time each. The time limit needs `--allow-shell`. The other
 /// arguments go to `parse_args`.
 pub fn parse_options(args: impl IntoIterator<Item = String>) -> Result<Options, &'static str> {
-    let (flags, rest): (Vec<String>, Vec<String>) = args
-        .into_iter()
-        .partition(|a| a == "--no-sound" || a == "--allow-shell");
+    let mut flags = Vec::new();
+    let mut rest = Vec::new();
+    let mut shell_time_limit = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--no-sound" | "--allow-shell" => flags.push(arg),
+            "--shell-time-limit" if shell_time_limit.is_none() => {
+                shell_time_limit = Some(parse_shell_time_limit(args.next())?);
+            }
+            "--shell-time-limit" => return Err(USAGE),
+            _ => rest.push(arg),
+        }
+    }
     let count = |flag: &str| flags.iter().filter(|a| *a == flag).count();
     let (no_sound, allow_shell) = (count("--no-sound"), count("--allow-shell"));
-    if no_sound > 1 || allow_shell > 1 {
+    if no_sound > 1 || allow_shell > 1 || (shell_time_limit.is_some() && allow_shell == 0) {
         return Err(USAGE);
     }
     Ok(Options {
         start: parse_args(rest)?,
         no_sound: no_sound == 1,
         allow_shell: allow_shell == 1,
+        shell_time_limit,
     })
+}
+
+/// The value of `--shell-time-limit`: a whole number of seconds from 1 to
+/// `MAX_SHELL_TIME_LIMIT`.
+fn parse_shell_time_limit(value: Option<String>) -> Result<Duration, &'static str> {
+    match value.and_then(|value| value.parse::<u64>().ok()) {
+        Some(seconds) if (1..=MAX_SHELL_TIME_LIMIT).contains(&seconds) => {
+            Ok(Duration::from_secs(seconds))
+        }
+        _ => Err(USAGE),
+    }
 }
 
 /// The smallest terminal that shows the frame.
@@ -535,14 +565,20 @@ impl Drop for TerminalGuard {
 }
 
 /// Start the IDE. With `allow_shell`, a program can run a host command
-/// (issue #213). Give the exit code of the process.
-pub fn main(file_name: Option<String>, allow_shell: bool) -> i32 {
+/// (issue #213). `shell_time_limit` replaces the time limit of a host
+/// command (issue #232). Give the exit code of the process.
+pub fn main(
+    file_name: Option<String>,
+    allow_shell: bool,
+    shell_time_limit: Option<Duration>,
+) -> i32 {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         eprintln!("The IDE needs a terminal");
         return 2;
     }
     let mut app = App::new(file_name);
     app.run.set_allow_shell(allow_shell);
+    app.run.set_shell_time_limit(shell_time_limit);
     let result = run(app);
     match result {
         Ok(()) => 0,

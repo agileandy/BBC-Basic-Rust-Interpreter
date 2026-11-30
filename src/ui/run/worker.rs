@@ -585,11 +585,15 @@ fn next_command(link: &mut Link, program: &mut ProgramStore, view: View) -> Opti
 
 /// The loop of the worker thread: the prompt, then a typed line or a run
 /// request, until the pane closes. `allow_shell` is the permission of the
-/// shell forms (issue #213).
-pub(super) fn run_worker(link: Link, allow_shell: bool) {
+/// shell forms (issue #213). `limit` replaces the time limit of a host
+/// command (issue #232).
+pub(super) fn run_worker(link: Link, allow_shell: bool, limit: Option<Duration>) {
     let link = Rc::new(RefCell::new(link));
     let mut executor = Executor::new();
     executor.set_allow_shell(allow_shell);
+    if let Some(limit) = limit {
+        executor.set_shell_time_limit(limit);
+    }
     executor.set_console(Box::new(WorkerConsole(Rc::clone(&link))));
     // The worker owns the sound. The first SOUND opens the audio device. A
     // note to stderr writes over the screen, so no note in the IDE. The drop

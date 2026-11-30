@@ -738,6 +738,7 @@ fn test_allow_shell_option_at_any_position() {
             start: Start::Ide(None),
             no_sound: false,
             allow_shell: false,
+            shell_time_limit: None,
         })
     );
 }
@@ -748,7 +749,8 @@ fn test_allow_shell_two_times_gives_the_usage() {
         parse_options(args(&["--allow-shell", "--allow-shell"])),
         Err(USAGE)
     );
-    assert!(USAGE.contains("[--allow-shell]"));
+    // Issue #232: the time limit option is inside the brackets of the flag
+    assert!(USAGE.contains("[--allow-shell ["));
 }
 
 // ---------------------------------------------------------------- binary
