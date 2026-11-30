@@ -400,6 +400,24 @@ The project includes several demo programs:
 | `examples/test_error_handling.bas` | Error handling demo |
 | `examples/sinewave.bas` | Sine wave text animation |
 | `examples/neural.bas` | A neural network learns 3 shapes, with most of the extensions in one program. Choose 1 at the prompt, or 2 in the IDE to see it learn in colour |
+| `examples/neuralnet.bas` | A neural network with the shape that you choose: the inputs, the hidden layers, the outputs and the activation of each layer, as one line such as `6 24:tanh 1:sigmoid`. It learns parity, a spiral or a sine curve |
+| `examples/mnist.bas` | A neural network learns to read the handwritten digits of MNIST, and shows test digits as text pictures. Download the data first (see below) |
+
+### The neural network examples
+
+`neuralnet.bas` and `mnist.bas` write whole-array code (the matrix product `.` and `MATRELU`, `MATSOFTMAX` and the other matrix statements) for the network that you choose to a temporary library, and `INSTALL` it. So each step of the network runs in Rust. Each question has a default value: press Return to keep it. The activations are `sigmoid`, `tanh`, `relu`, `linear` and `softmax` (output layer only).
+
+`mnist.bas` needs the 4 MNIST files (about 11 MB to download, 55 MB unpacked) in a folder `mnist` of the working directory. The repository does not include them, and `.gitignore` excludes the folder. Get them one time:
+
+```bash
+mkdir mnist && cd mnist
+for f in train-images-idx3-ubyte train-labels-idx1-ubyte t10k-images-idx3-ubyte t10k-labels-idx1-ubyte; do
+  curl -O https://ossci-datasets.s3.amazonaws.com/mnist/$f.gz && gunzip $f.gz
+done
+cd ..
+```
+
+Then type `CHAIN "examples/mnist.bas"` at the prompt. With the release build, the defaults (10000 training images, 5 epochs) train in about 13 seconds to about 93% on 2000 test images. All 60000 training images for 3 epochs take about 1 minute and about 500 MB of memory, and give about 97% on the 10000 test images.
 
 ## License
 
