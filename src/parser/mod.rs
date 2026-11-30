@@ -301,8 +301,8 @@ pub enum Statement {
     GotoExpression { target: Expression },
     /// GOSUB with a calculated line number, such as `GOSUB X * 10`
     GosubExpression { target: Expression },
-    /// RETURN statement (optionally with value for functions)
-    Return { value: Option<Expression> },
+    /// RETURN statement
+    Return,
     /// DIM statement: arrays, and blocks of memory such as `DIM B% 10`
     Dim { items: Vec<DimItem> },
     /// REM statement (comment)
@@ -609,7 +609,7 @@ impl Statement {
                 | Statement::If { .. }
                 | Statement::Goto { .. }
                 | Statement::Gosub { .. }
-                | Statement::Return { .. }
+                | Statement::Return
         )
     }
 
@@ -1069,16 +1069,10 @@ pub fn parse_statement(line: &TokenizedLine) -> Result<Statement> {
         // ON statement (ON GOTO / ON GOSUB)
         Token::Keyword(0xEE) => parse_on_statement(&tokens[1..], line.line_number),
 
-        // RETURN statement (with optional expression for functions)
+        // RETURN statement: no text can follow it (issue #243)
         Token::Keyword(0xF8) => {
-            if tokens.len() > 1 {
-                // Parse the expression after RETURN
-                let expr = parse_expression(&tokens[1..])?;
-                Ok(Statement::Return { value: Some(expr) })
-            } else {
-                // Just RETURN with no expression
-                Ok(Statement::Return { value: None })
-            }
+            expect_colon_after("RETURN", &tokens[1..], line.line_number)?;
+            Ok(Statement::Return)
         }
 
         // INPUT statement
@@ -5264,27 +5258,20 @@ mod tests {
         let line = tokenize("RETURN").unwrap();
         let stmt = parse_statement(&line).unwrap();
 
-        assert_eq!(stmt, Statement::Return { value: None });
+        assert_eq!(stmt, Statement::Return);
     }
 
     #[test]
-    fn test_parse_return_with_expression() {
-        // RED: Parse "RETURN X + 1"
+    fn test_parse_return_with_expression_is_syntax_error() {
+        // Issue #243: text after RETURN is a syntax error
         use crate::tokenizer::tokenize;
-        let line = tokenize("RETURN X + 1").unwrap();
-        let stmt = parse_statement(&line).unwrap();
-
-        match stmt {
-            Statement::Return { value: Some(expr) } => {
-                // Verify it's a binary expression
-                match expr {
-                    Expression::BinaryOp { op, .. } => {
-                        assert_eq!(op, BinaryOperator::Add);
-                    }
-                    _ => panic!("Expected binary expression, got {:?}", expr),
-                }
+        let line = tokenize("10 RETURN X + 1").unwrap();
+        match parse_statement(&line) {
+            Err(BBCBasicError::SyntaxError { message, line }) => {
+                assert_eq!(message, "Unexpected X after RETURN");
+                assert_eq!(line, Some(10));
             }
-            _ => panic!("Expected Return statement with expression, got {:?}", stmt),
+            other => panic!("gave {:?}", other),
         }
     }
 

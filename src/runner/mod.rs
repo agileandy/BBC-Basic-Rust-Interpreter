@@ -1584,7 +1584,7 @@ fn step(
             program.goto_after_next_else(position)?;
             Ok(Flow::Jumped)
         }
-        Statement::Return { .. } => {
+        Statement::Return => {
             // With no GOSUB open in this run, the newest entry is of a
             // caller: change nothing
             if executor.return_depth() <= program.return_floor {
