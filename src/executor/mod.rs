@@ -3339,8 +3339,8 @@ impl Executor {
                     return true;
                 }
                 match name.as_str() {
-                    "SIN" | "COS" | "TAN" | "ATN" | "SQR" | "SQRT" | "ACS" | "ASN" | "EXP"
-                    | "LN" | "LOG" | "DEG" | "RAD" | "PI" | "VAL" | "EVAL" => true,
+                    "SIN" | "COS" | "TAN" | "ATN" | "SQR" | "ACS" | "ASN" | "EXP" | "LN"
+                    | "LOG" | "DEG" | "RAD" | "PI" | "VAL" | "EVAL" => true,
                     // RND with no bracket gives an integer
                     "RND" => !args.is_empty(),
                     "ABS" => args.first().is_some_and(|arg| self.is_real_expr(arg)),
@@ -3920,8 +3920,8 @@ impl Executor {
                 })
             }
             // Real-only functions should not be called as integers
-            "SIN" | "COS" | "TAN" | "ATN" | "SQR" | "SQRT" | "ACS" | "ASN" | "EXP" | "LN"
-            | "LOG" | "DEG" | "RAD" | "PI" | "RND" => Err(BBCBasicError::TypeMismatch),
+            "SIN" | "COS" | "TAN" | "ATN" | "SQR" | "ACS" | "ASN" | "EXP" | "LN" | "LOG"
+            | "DEG" | "RAD" | "PI" | "RND" => Err(BBCBasicError::TypeMismatch),
             "SUM" | "SUMLEN" | "MOD" | "DIM" => {
                 real_to_integer(self.array_function_number(name, args)?)
             }
@@ -4120,20 +4120,6 @@ impl Executor {
                 let s = self.eval_string(&args[0])?;
                 // BBC BASIC reads the leading number and gives 0 for non-numeric strings
                 Ok(parse_leading_number(&s))
-            }
-            "SQRT" => {
-                // SQRT is an alias for SQR in BBC BASIC
-                if args.len() != 1 {
-                    return Err(BBCBasicError::SyntaxError {
-                        message: "SQRT requires 1 argument".to_string(),
-                        line: None,
-                    });
-                }
-                let val = self.eval_real(&args[0])?;
-                if val < 0.0 {
-                    return Err(BBCBasicError::NegativeRoot);
-                }
-                Ok(val.sqrt())
             }
             "ACS" => {
                 // ACS(x) = arccosine in radians
@@ -6609,17 +6595,24 @@ mod tests {
     }
 
     #[test]
-    fn test_sqrt_asc_asn_functions() {
-        // RED: Test SQRT (alias for SQR), ACS (arccosine), ASN (arcsine)
+    fn test_sqr_asc_asn_functions() {
+        // RED: Test SQR, ACS (arccosine), ASN (arcsine)
         let mut executor = Executor::new();
 
-        // Test SQRT(16) = 4 (alias for SQR)
+        // Test SQR(16) = 4
+        let sqr_expr = Expression::FunctionCall {
+            name: "SQR".to_string(),
+            args: vec![Expression::Integer(16)],
+        };
+        let result = executor.eval_real(&sqr_expr).unwrap();
+        assert!((result - 4.0).abs() < 0.0001);
+
+        // BBC BASIC has no SQRT function (issue #244)
         let sqrt_expr = Expression::FunctionCall {
             name: "SQRT".to_string(),
             args: vec![Expression::Integer(16)],
         };
-        let result = executor.eval_real(&sqrt_expr).unwrap();
-        assert!((result - 4.0).abs() < 0.0001);
+        assert!(executor.eval_real(&sqrt_expr).is_err());
 
         // Test ACS(0.5) ≈ 1.047 radians (60 degrees)
         let acs_expr = Expression::FunctionCall {
