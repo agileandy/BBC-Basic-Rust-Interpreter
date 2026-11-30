@@ -22,6 +22,10 @@ pub struct MemoryManager {
     top: u16,
     /// Allocation tracking
     allocations: Vec<MemoryAllocation>,
+    /// The PAGE value that a program read or set
+    page: u16,
+    /// The HIMEM value that a program read or set
+    himem: u16,
 }
 
 /// Represents a memory allocation
@@ -48,6 +52,8 @@ impl MemoryManager {
             ram: [0; MEMORY_SIZE],
             top: PAGE,
             allocations: Vec::new(),
+            page: PAGE,
+            himem: HIMEM,
         };
 
         // Initialize system memory areas
@@ -97,12 +103,24 @@ impl MemoryManager {
 
     /// Get the PAGE value (start of user memory)
     pub fn get_page(&self) -> u16 {
-        PAGE
+        self.page
+    }
+
+    /// Set PAGE, as `PAGE = value` does. The BASIC 2 ROM keeps only the high
+    /// byte (&9283), so PAGE is always on a page boundary.
+    pub fn set_page(&mut self, value: u16) {
+        self.page = value & 0xFF00;
     }
 
     /// Get the HIMEM value (end of user memory)
     pub fn get_himem(&self) -> u16 {
-        HIMEM
+        self.himem
+    }
+
+    /// Set HIMEM, as `HIMEM = value` does. The BASIC 2 ROM (&925D) does no
+    /// check of the value.
+    pub fn set_himem(&mut self, value: u16) {
+        self.himem = value;
     }
 
     /// Get the current TOP value (top of used memory)
