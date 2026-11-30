@@ -626,6 +626,10 @@ pub enum ErrorHandler {
 /// The number of files that a program can open at one time.
 const DEFAULT_OPEN_FILE_LIMIT: usize = 255;
 
+/// The print width of WIDTH 0: no limit. The language entry of the BASIC 2
+/// ROM sets it (&803E), and RUN and NEW do not change it (issue #241).
+const NO_PRINT_WIDTH: u8 = 255;
+
 /// The maximum number of open evaluation levels: evaluators, function
 /// evaluators, FN calls and EVAL calls. Each level uses the native stack, so
 /// the limit stops a stack overflow (issue 151).
@@ -770,6 +774,10 @@ pub struct Executor {
     keep_output: bool,
     // Column of the print position: 0 after a newline, updated by print_output
     column: usize,
+    // The low byte of n-1 for WIDTH n, as at &23 of the BASIC 2 ROM. PRINT
+    // starts a new line before a character if the column is more than this
+    // value. 255 is no limit (issue #241).
+    print_width: u8,
     // True while PRINT# formats its items: a real value gets all its digits,
     // so that INPUT# reads the same value (issue #157)
     exact_reals: bool,
@@ -835,6 +843,7 @@ impl Executor {
             output: String::new(),
             keep_output: true,
             column: 0,
+            print_width: NO_PRINT_WIDTH,
             exact_reals: false,
             screen_mode: ScreenMode::from_number(0).expect("mode 0 is in the mode table"),
             // The defaults of mode 0, which has 2 colours
@@ -985,6 +994,7 @@ impl Executor {
             Statement::Mode { mode } => self.execute_mode(mode),
             Statement::Colour { colour } => self.execute_colour(colour),
             Statement::Vdu { items } => self.execute_vdu(items),
+            Statement::Width { width } => self.execute_width(width),
             Statement::Ellipse {
                 x,
                 y,
@@ -1275,9 +1285,9 @@ impl Executor {
                     // Evaluate expression and print it
                     let (output, number) = self.format_print_item(expr, hex)?;
                     if number {
-                        self.print_output(&pad_to_field(&output, field));
+                        self.print_wrapped(&pad_to_field(&output, field));
                     } else {
-                        self.print_output(&output);
+                        self.print_wrapped(&output);
                     }
                 }
                 PrintItem::Hex => hex = true,
@@ -1294,7 +1304,7 @@ impl Executor {
                     if field != 0 {
                         let past_boundary = self.column % field;
                         if past_boundary != 0 {
-                            self.print_output(&" ".repeat(field - past_boundary));
+                            self.print_wrapped(&" ".repeat(field - past_boundary));
                         }
                     }
                 }
@@ -1306,7 +1316,7 @@ impl Executor {
                     if pos < self.column {
                         self.print_new_line();
                     }
-                    self.print_output(&" ".repeat(pos - self.column));
+                    self.print_wrapped(&" ".repeat(pos - self.column));
                 }
                 PrintItem::TabXY(x, y) => {
                     // The same as VDU 31, x, y: each value is one byte
@@ -1317,7 +1327,7 @@ impl Executor {
                 PrintItem::Spc(expr) => {
                     // SPC evaluates its value one time and truncates a real
                     let count = self.eval_number(expr)?.floor().max(0.0) as usize;
-                    self.print_output(&" ".repeat(count));
+                    self.print_wrapped(&" ".repeat(count));
                 }
             }
         }
@@ -1456,6 +1466,31 @@ impl Executor {
             }
         }
         self.write_text(text);
+    }
+
+    /// Execute `WIDTH n`: keep the low byte of n-1, as the BASIC 2 ROM does
+    /// (&B4A0). `WIDTH 0` gives 255, which is no limit (issue #241).
+    fn execute_width(&mut self, width: &Expression) -> Result<()> {
+        let value = self.eval_integer(width)?;
+        self.print_width = (value as u8).wrapping_sub(1);
+        Ok(())
+    }
+
+    /// Print the text of a PRINT item. Before each character except a
+    /// carriage return, start a new line if the column is more than the
+    /// print width, as the print routine of the BASIC 2 ROM does (&B558).
+    fn print_wrapped(&mut self, text: &str) {
+        if self.print_width == NO_PRINT_WIDTH {
+            self.print_output(text);
+            return;
+        }
+        let mut buffer = [0; 4];
+        for ch in text.chars() {
+            if ch != '\r' && self.column > usize::from(self.print_width) {
+                self.print_new_line();
+            }
+            self.print_output(ch.encode_utf8(&mut buffer));
+        }
     }
 
     /// Give the screen and the keyboard of a front end to the executor. The
