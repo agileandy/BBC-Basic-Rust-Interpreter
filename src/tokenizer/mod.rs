@@ -154,7 +154,8 @@ pub fn tokenize(source_line: &str) -> Result<TokenizedLine> {
 ///
 /// The second reading is not used if it has a statement keyword where a
 /// value is expected (`has_statement_keyword_as_value`), so `PRINTTOTAL`
-/// does not become `PRINT TO TAL`. If both readings do not parse, the line
+/// does not become `PRINT TO TAL`. A first reading with a name such as
+/// `A%MOD3` is read again. If both readings do not parse, the line
 /// of the first reading stays, except when its error is only `Invalid
 /// assignment` and the second reading gives a more specific error.
 pub fn tokenize_and_parse(source_line: &str) -> Result<(TokenizedLine, Result<Vec<Statement>>)> {
@@ -162,7 +163,9 @@ pub fn tokenize_and_parse(source_line: &str) -> Result<(TokenizedLine, Result<Ve
         let parsed = parse(&line);
         (line, parsed)
     });
-    if matches!(first, Ok((_, Ok(_)))) {
+    // A name such as A%MOD3 is not a parse, so that the second reading
+    // gives A% MOD 3
+    if matches!(&first, Ok((line, Ok(_))) if !has_keyword_after_type_character(&line.tokens)) {
         return first;
     }
     let Ok(second) = tokenize_rom(source_line) else {
@@ -193,6 +196,20 @@ fn parse(line: &TokenizedLine) -> Result<Vec<Statement>> {
     } else {
         crate::parser::parse_line(line)
     }
+}
+
+/// True if a name has a `%` or a `$` and then an upper-case letter, as in
+/// `A%MOD3`, where a keyword can start. A name such as `chr$65` stays one
+/// name (issue #218), so this rule is less strict than the rule of
+/// `tokenize_expression` (`names_end_at_type_character`).
+fn has_keyword_after_type_character(tokens: &[Token]) -> bool {
+    tokens.iter().any(|token| match token {
+        Token::Identifier(name) => name
+            .as_bytes()
+            .windows(2)
+            .any(|pair| matches!(pair, [b'%' | b'$', next] if next.is_ascii_uppercase())),
+        _ => false,
+    })
 }
 
 /// True if the error is the general error of a line that does not parse

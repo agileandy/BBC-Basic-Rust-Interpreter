@@ -402,10 +402,10 @@ mod tests {
     #[test]
     fn to_program_marks_the_more_specific_error_of_a_compact_line() {
         assert_eq!(
-            marks("10 PRINTSPC3\"Y\"\n20 FORI%=1TO3:PRINTI%:NEXT"),
+            marks("10 PRINTMID$A$\n20 FORI%=1TO3:PRINTI%:NEXT"),
             [(
                 0,
-                "Syntax error at line 10: Expected '(' after SPC".to_string()
+                "Syntax error at line 10: Expected '(' after MID$".to_string()
             )]
         );
     }

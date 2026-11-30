@@ -26,15 +26,15 @@ fn print_total_is_not_read_as_print_to_tal() {
     );
 }
 
-/// The first reading of `PRINTSPC3"Y"` is an assignment. The second reading
+/// The first reading of `PRINTMID$A$` is an assignment. The second reading
 /// gives the real fault.
 #[test]
-fn print_spc_with_no_bracket_gives_the_spc_error() {
-    let (result, _) = run_with_limit(&["10 PRINTSPC3\"Y\""]);
+fn print_mid_with_no_bracket_gives_the_mid_error() {
+    let (result, _) = run_with_limit(&["10 PRINTMID$A$"]);
 
     assert_eq!(
         result,
-        Err("Syntax error at line 10: Expected '(' after SPC".to_string())
+        Err("Syntax error at line 10: Expected '(' after MID$".to_string())
     );
 }
 
@@ -49,6 +49,20 @@ fn compact_statement_keyword_pairs_still_run() {
 
     assert_eq!(result, Ok(()));
     assert_eq!(output, "HI\n");
+}
+
+/// A name with a `%` or a `$` before its last character is not a parse of
+/// the first reading, so `X=A%MOD3` is `X = A% MOD 3` (finding F1 of #248)
+#[test]
+fn a_typed_name_and_a_keyword_with_no_space_are_two_words() {
+    let (result, output) = run_with_limit(&["10 A%=7:X=A%MOD3:PRINT X", "20 PRINTA%MOD3"]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "         1\n         1\n");
+    assert_eq!(
+        detokenize(&tokenize("10 X=A%MOD3").expect("line tokenizes")).expect("line lists"),
+        "10 X = A% MOD 3"
+    );
 }
 
 /// The LOAD of a 2000-line program takes less than 2 seconds
