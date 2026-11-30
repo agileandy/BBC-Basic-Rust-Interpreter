@@ -188,9 +188,33 @@ pub fn tokenize_rom(source_line: &str) -> Result<TokenizedLine> {
 }
 
 /// Tokenize the text of one expression, such as the argument of EVAL.
-/// Leading digits are a number, not a line number (issue 147).
+/// Leading digits are a number, not a line number (issue 147). The text has
+/// the 2 readings of `tokenize` (issue #248), checked with
+/// `parse_expression`. A reading with a name that has `%` or `$` before its
+/// end does not parse, because a name ends at its type character: the first
+/// reading of `A%MOD3` is one name.
 pub fn tokenize_expression(text: &str) -> Result<Vec<Token>> {
-    tokenize_text(text, false, false).map(|line| line.tokens)
+    let parses = |tokens: &Vec<Token>| {
+        names_end_at_type_character(tokens) && crate::parser::parse_expression(tokens).is_ok()
+    };
+    let first = tokenize_text(text, false, false).map(|line| line.tokens);
+    if first.as_ref().is_ok_and(parses) {
+        return first;
+    }
+    match tokenize_text(text, false, true) {
+        Ok(second) if parses(&second.tokens) => Ok(second.tokens),
+        _ => first,
+    }
+}
+
+/// True if no name has a `%` or a `$` before its last character
+fn names_end_at_type_character(tokens: &[Token]) -> bool {
+    tokens.iter().all(|token| match token {
+        Token::Identifier(name) => name
+            .find(['%', '$'])
+            .is_none_or(|index| index + 1 == name.len()),
+        _ => true,
+    })
 }
 
 /// Tokenize a text. If `line_numbers` is false, leading digits are not a
@@ -1289,6 +1313,8 @@ fn take_rom_word(
 /// whole keyword, PROCname, FNname and an extension name are one word. TO
 /// and P are TOP, the end of the program, except after a value, where TO is
 /// the TO of FOR (&AEDC). The extension keywords only match a whole word.
+/// The longest extension name at the start of the word, with a name
+/// character after it, is one name: LISTADDL% is LISTADD L% (issue #248).
 fn first_token_length(
     word: &str,
     after_value: bool,
@@ -1303,6 +1329,16 @@ fn first_token_length(
         || split_proc_or_fn(word).is_some()
     {
         return whole;
+    }
+    if let Some(name) = EXTENSION_NAMES
+        .iter()
+        .filter(|name| {
+            word.strip_prefix(**name)
+                .is_some_and(|rest| rest.starts_with(is_name_character))
+        })
+        .max_by_key(|name| name.len())
+    {
+        return name.len();
     }
     if word.starts_with("TOP") && !after_value {
         return "TOP".len();
