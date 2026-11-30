@@ -225,3 +225,4 @@ mod issue_238_program_names;
 mod issue_244_remove_sqrt;
 mod issue_245_helper_name_gaps;
 mod issue_242_ext_assignment;
+mod issue_243_return_extra_text;
