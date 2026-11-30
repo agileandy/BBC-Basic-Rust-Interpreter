@@ -399,6 +399,7 @@ The project includes several demo programs:
 | `examples/test_while.bas` | WHILE loop demonstration |
 | `examples/test_error_handling.bas` | Error handling demo |
 | `examples/sinewave.bas` | Sine wave text animation |
+| `examples/neural.bas` | A neural network learns 3 shapes, with most of the extensions in one program. Choose 1 at the prompt, or 2 in the IDE to see it learn in colour |
 
 ## License
 

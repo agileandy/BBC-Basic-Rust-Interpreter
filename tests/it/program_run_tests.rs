@@ -166,6 +166,11 @@ fn test_each_example_program_runs_without_error() {
             continue;
         }
         let name = path.file_name().unwrap().to_string_lossy().to_string();
+        // It writes a file in the working directory: example_neural.rs runs
+        // it in a temporary directory (issue #250)
+        if name == "neural.bas" {
+            continue;
+        }
         count += 1;
         let source = std::fs::read_to_string(&path).expect("example is readable");
         // Only numbered lines are program lines
