@@ -4,7 +4,9 @@
 //! with the original BBC Micro tokenized format.
 
 use crate::error::{BBCBasicError, Result};
+use crate::parser::Statement;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// Represents a single token in BBC BASIC
 #[derive(Debug, Clone, PartialEq)]
@@ -141,21 +143,88 @@ fn starts_statement(tokens: &[Token]) -> bool {
 /// error, or its tokens do not parse, the line is read again with the rule of
 /// the BASIC 2 ROM (`tokenize_rom`), so that a compact line such as
 /// `FORI%=1TO10` runs (issue #246). The second reading is used only if it
-/// parses. If not, the result of the first reading stays, with its error.
+/// parses (`tokenize_and_parse`). If not, the result of the first reading
+/// stays, with its error.
 pub fn tokenize(source_line: &str) -> Result<TokenizedLine> {
-    let first = tokenize_text(source_line, true, false);
-    if first.as_ref().is_ok_and(parses) {
+    tokenize_and_parse(source_line).map(|(line, _)| line)
+}
+
+/// Tokenize a source line as `tokenize` does, and give the result of the
+/// parse of the line too, so that the caller does not parse it again.
+///
+/// The second reading is not used if it has a statement keyword where a
+/// value is expected (`has_statement_keyword_as_value`), so `PRINTTOTAL`
+/// does not become `PRINT TO TAL`. If both readings do not parse, the line
+/// of the first reading stays, except when its error is only `Invalid
+/// assignment` and the second reading gives a more specific error.
+pub fn tokenize_and_parse(source_line: &str) -> Result<(TokenizedLine, Result<Vec<Statement>>)> {
+    let first = tokenize_text(source_line, true, false).map(|line| {
+        let parsed = parse(&line);
+        (line, parsed)
+    });
+    if matches!(first, Ok((_, Ok(_)))) {
         return first;
     }
-    match tokenize_rom(source_line) {
-        Ok(second) if parses(&second) => Ok(second),
-        _ => first,
+    let Ok(second) = tokenize_rom(source_line) else {
+        return first;
+    };
+    if has_statement_keyword_as_value(&second.tokens) {
+        return first;
+    }
+    let parsed = parse(&second);
+    let use_second = match (&first, &parsed) {
+        (_, Ok(_)) => true,
+        (Ok((_, Err(first_error))), Err(second_error)) => {
+            is_invalid_assignment(first_error) && !is_invalid_assignment(second_error)
+        }
+        _ => false,
+    };
+    if use_second {
+        Ok((second, parsed))
+    } else {
+        first
     }
 }
 
-/// True if the tokens of the line parse. A line number alone parses.
-fn parses(line: &TokenizedLine) -> bool {
-    line.tokens.is_empty() || crate::parser::parse_line(line).is_ok()
+/// Parse the tokens of a line. A line number alone gives no statement.
+fn parse(line: &TokenizedLine) -> Result<Vec<Statement>> {
+    if line.tokens.is_empty() {
+        Ok(Vec::new())
+    } else {
+        crate::parser::parse_line(line)
+    }
+}
+
+/// True if the error is the general error of a line that does not parse
+fn is_invalid_assignment(error: &BBCBasicError) -> bool {
+    matches!(error, BBCBasicError::SyntaxError { message, .. } if message == "Invalid assignment")
+}
+
+/// True if a statement keyword, or TO, is where a value is expected: after
+/// a token that does not end a value and does not start a statement. A
+/// statement keyword is a main keyword from AUTO (&C6) to OSCLI (&FF),
+/// except the PTR, PAGE, TIME, LOMEM and HIMEM forms at the left of `=`.
+/// After a value, such as `IFA=2PRINT`, a statement keyword is permitted,
+/// and so are PROC after DEF and ON after TRACE.
+fn has_statement_keyword_as_value(tokens: &[Token]) -> bool {
+    tokens.iter().enumerate().any(|(i, token)| {
+        let is_statement_keyword = match token {
+            Token::Keyword(0xCF..=0xD3) => false,
+            Token::Keyword(code) => *code == 0xB8 || *code >= 0xC6,
+            _ => false,
+        };
+        let before = &tokens[..i];
+        // DEF PROC and TRACE ON
+        let is_keyword_pair = matches!(
+            (before.last(), token),
+            (Some(Token::Keyword(0xDD)), Token::Keyword(0xF2))
+                | (Some(Token::Keyword(0xFC)), Token::Keyword(0xEE))
+        );
+        is_statement_keyword
+            && !ends_with_value(before)
+            && !starts_statement(before)
+            && !is_keyword_pair
+    })
 }
 
 /// Tokenize a source line with the rule of the BASIC 2 ROM tokenizer
@@ -223,7 +292,7 @@ fn names_end_at_type_character(tokens: &[Token]) -> bool {
 fn tokenize_text(source_line: &str, line_numbers: bool, rom_rule: bool) -> Result<TokenizedLine> {
     let mut tokens = Vec::new();
     let mut line_number = None;
-    let (keyword_map, extended_map) = create_keyword_maps();
+    let (keyword_map, extended_map) = keyword_maps();
 
     // Trim the input
     let line = source_line.trim();
@@ -495,8 +564,8 @@ fn tokenize_text(source_line: &str, line_numbers: bool, rom_rule: bool) -> Resul
                 take_rom_word(
                     &mut chars,
                     ends_with_value(&tokens),
-                    &keyword_map,
-                    &extended_map,
+                    keyword_map,
+                    extended_map,
                 )
             } else if starts_statement(&tokens) && starts_definition(&chars) {
                 // DEFFNname and DEFPROCname at the start of a statement are
@@ -504,7 +573,7 @@ fn tokenize_text(source_line: &str, line_numbers: bool, rom_rule: bool) -> Resul
                 // as an array assignment, so the ROM reading does not run.
                 chars.by_ref().take("DEF".len()).collect()
             } else {
-                take_word(&mut chars, &keyword_map)
+                take_word(&mut chars, keyword_map)
             };
 
             // A short form is letters and a full stop, such as P. for PRINT
@@ -520,7 +589,7 @@ fn tokenize_text(source_line: &str, line_numbers: bool, rom_rule: bool) -> Resul
             // more full stop and letter add a member of a nested structure,
             // such as shape.pos.x (issue #192).
             if chars.peek() == Some(&'.')
-                && is_structure_name(&word, &keyword_map, &extended_map)
+                && is_structure_name(&word, keyword_map, extended_map)
                 && chars.clone().nth(1).is_some_and(starts_member_name)
             {
                 let mut members = Vec::new();
@@ -1369,6 +1438,16 @@ fn split_proc_or_fn(word: &str) -> Option<(&'static str, &str)> {
             .filter(|name| !name.is_empty())
             .map(|name| (keyword, name))
     })
+}
+
+/// The main and extended keyword lookup tables
+type KeywordMaps = (HashMap<String, u8>, HashMap<String, (u8, u8)>);
+
+/// The keyword lookup tables of `create_keyword_maps`, built at the first
+/// call only
+fn keyword_maps() -> &'static KeywordMaps {
+    static MAPS: OnceLock<KeywordMaps> = OnceLock::new();
+    MAPS.get_or_init(create_keyword_maps)
 }
 
 /// Create keyword lookup tables for tokenization

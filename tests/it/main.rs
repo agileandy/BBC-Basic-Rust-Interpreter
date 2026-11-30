@@ -232,3 +232,4 @@ mod issue_240_chain_in_program;
 mod issue_247_chain_empty_file;
 mod issue_246_compact_lines;
 mod issue_248_compact_forms;
+mod issue_249_second_reading;

@@ -4,9 +4,8 @@
 //! a line number, a space and the statements. The editor never rewrites the
 //! text, except for a renumber. `to_program` makes the stored program from it.
 
-use crate::parser::parse_line;
 use crate::program::ProgramStore;
-use crate::tokenizer::{detokenize, tokenize, TokenizedLine};
+use crate::tokenizer::{detokenize, tokenize_and_parse, TokenizedLine};
 use crate::BBCBasicError;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -299,12 +298,12 @@ fn check_line(line: &str) -> Checked {
         message,
         line: None,
     };
-    match tokenize(text) {
+    match tokenize_and_parse(text) {
         Err(e) => fault(error_text(&e, leading_number(text))),
-        Ok(tokenized) => match tokenized.line_number {
+        Ok((tokenized, parsed)) => match tokenized.line_number {
             None => fault(NO_NUMBER.to_string()),
             Some(_) if tokenized.tokens.is_empty() => Checked::Empty,
-            Some(number) => match parse_line(&tokenized) {
+            Some(number) => match parsed {
                 Err(e) => Checked::Fault {
                     number: Some(number),
                     message: error_text(&e, Some(number)),
@@ -394,6 +393,19 @@ mod tests {
             [(
                 0,
                 "Syntax error at line 10: Unknown character '\\'".to_string()
+            )]
+        );
+    }
+
+    /// Issue #249: the mark gives the error of the second reading when it is
+    /// more specific, and a compact line has no mark
+    #[test]
+    fn to_program_marks_the_more_specific_error_of_a_compact_line() {
+        assert_eq!(
+            marks("10 PRINTSPC3\"Y\"\n20 FORI%=1TO3:PRINTI%:NEXT"),
+            [(
+                0,
+                "Syntax error at line 10: Expected '(' after SPC".to_string()
             )]
         );
     }
