@@ -5,6 +5,7 @@
 
 mod advanced_graphics_tests;
 mod common;
+mod example_neural;
 #[cfg(unix)]
 mod example_neuralnet;
 mod graphics_tests;
