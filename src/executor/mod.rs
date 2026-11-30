@@ -1147,6 +1147,11 @@ impl Executor {
                 let position = self.eval_integer(position)?;
                 self.set_ptr(handle, position)
             }
+            Statement::SetExt { handle, length } => {
+                let handle = self.eval_integer(handle)?;
+                let length = self.eval_integer(length)?;
+                self.set_ext(handle, length)
+            }
             Statement::SaveJson { file, json } => {
                 let file = self.eval_string(file)?;
                 let json = self.eval_string(json)?;
@@ -5689,6 +5694,48 @@ impl Executor {
                     .seek(std::io::SeekFrom::Start(pos))
                     .map_err(|e| BBCBasicError::DiskError(e.to_string()))?;
                 Ok(())
+            }
+        }
+    }
+
+    /// EXT# assignment - Set the file length (BBC BASIC 4, issue #242).
+    /// If PTR# is past the new end, PTR# becomes the new length.
+    pub fn set_ext(&mut self, handle: i32, length: i32) -> Result<()> {
+        use std::io::Seek;
+
+        let file_handle = self
+            .open_files
+            .get_mut(&handle)
+            .ok_or(BBCBasicError::ChannelNotOpen(handle))?;
+
+        // A file has no negative length
+        if length < 0 {
+            return Err(BBCBasicError::IllegalFunction);
+        }
+
+        let length = length as u64;
+        let disk_error = |e: std::io::Error| BBCBasicError::DiskError(e.to_string());
+        match file_handle {
+            FileHandle::Output(writer) => {
+                // The seek in stream_position writes the buffer to the file first
+                let pos = writer.stream_position().map_err(disk_error)?;
+                writer.get_ref().set_len(length).map_err(disk_error)?;
+                writer
+                    .seek(std::io::SeekFrom::Start(pos.min(length)))
+                    .map_err(disk_error)?;
+                Ok(())
+            }
+            FileHandle::Update(reader) => {
+                let pos = reader.stream_position().map_err(disk_error)?;
+                reader.get_ref().set_len(length).map_err(disk_error)?;
+                // The seek also drops read bytes that are past the new end
+                reader
+                    .seek(std::io::SeekFrom::Start(pos.min(length)))
+                    .map_err(disk_error)?;
+                Ok(())
+            }
+            FileHandle::Input(_) => {
+                Err(BBCBasicError::TypeMismatch) // Cannot write to input file
             }
         }
     }
