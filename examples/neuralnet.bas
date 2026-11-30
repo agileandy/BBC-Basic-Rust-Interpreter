@@ -1,7 +1,7 @@
 10 REM NEURALNET: a neural network with the shape that you choose
 20 REM
-30 REM Start the interpreter in the folder of the repository, then type
-40 REM   CHAIN "examples/neuralnet.bas"
+30 REM Type  CHAIN "examples/neuralnet.bas"  (or the full path of the file)
+40 REM The program writes a temporary file to the current folder.
 50 REM Choose a task, then give the network as a line of layers: the number
 60 REM of inputs, then nodes:activation for each hidden layer and for the
 70 REM output layer. For example:  4 16:tanh 8:relu 1:sigmoid
@@ -16,8 +16,7 @@
 160 REM INSTALLs it. The training uses all the examples in each step, with
 170 REM the Adam method.
 180 REM
-190 ON ERROR PROCfail : END
-200 INSTALL "examples/lib/strings"
+190 gen% = 0 : ON ERROR PROCfail : END
 210 PROCsetup
 220 PROCchoose
 230 PROCmake_data
@@ -39,7 +38,7 @@
 1010 DEF PROCsetup
 1020 LOCAL i%
 1030 REM MAXL% is the largest number of layers after the inputs
-1040 MAXL% = 20 : gen% = 0 : seed = 2024
+1040 MAXL% = 20 : seed = 2024
 1050 DIM task$(3), dspec$(3), drate$(3), depochs%(3), actname$(5)
 1060 DIM n%(MAXL%), act%(MAXL%), word$(MAXL%)
 1070 FOR i% = 1 TO 3 : READ task$(i%), dspec$(i%), drate$(i%), depochs%(i%) : NEXT
@@ -319,8 +318,8 @@
 6170 ENDPROC
 6180 REM
 6190 DEF PROCreport(e%)
-6200 PRINT FNpadleft$(STR$(e%), 7);FNpadleft$(FNfix$(FNloss, 5), 10);
-6210 IF classify% THEN PRINT FNpadleft$(FNfix$(FNaccuracy * 100, 1), 9);"%" ELSE PRINT
+6200 PRINT FNpad$(STR$(e%), 7);FNpad$(FNfix$(FNloss, 5), 10);
+6210 IF classify% THEN PRINT FNpad$(FNfix$(FNaccuracy * 100, 1), 9);"%" ELSE PRINT
 6220 ENDPROC
 6230 REM
 6240 DEF FNcount
@@ -381,7 +380,7 @@
 7080 rows% = 6 : IF N% < rows% THEN rows% = N%
 7090 FOR r% = 0 TO rows% - 1
 7100   i% = (r% * 2 + 1) * N% DIV (rows% * 2) : row$ = ""
-7110   FOR j% = 0 TO I% - 1 : row$ += FNpadleft$(FNfix$(x(i%, j%), 2), 6) : NEXT
+7110   FOR j% = 0 TO I% - 1 : row$ += FNpad$(FNfix$(x(i%, j%), 2), 6) : NEXT
 7120   row$ += "  ->"
 7130   FOR j% = 0 TO O% - 1 : row$ += " " + FNfix$(p(i%, j%), 3) : NEXT
 7140   row$ += "  ("
@@ -399,9 +398,15 @@
 7260 IF x < 0 AND n > 0 THEN s$ = "-" + s$
 7270 = s$
 7280 REM
+7290 REM s$ with spaces before it, to a length of n%
+7300 DEF FNpad$(s$, n%)
+7310 IF LEN s$ >= n% THEN = s$
+7320 = STRING$(n% - LEN s$, " ") + s$
+7330 REM
 8000 REM ===== Errors =====
-8010 DEF PROCfail
-8020 IF gen% THEN CLOSE #gen% : gen% = 0
+8010 REM ON ERROR OFF first, so that an error here cannot start this again
+8015 DEF PROCfail
+8020 ON ERROR OFF : IF gen% THEN CLOSE #gen% : gen% = 0
 8030 PRINT
 8040 IF ERR = 17 THEN PRINT "Stopped" ELSE PRINT "Error ";ERR;": ";REPORT$;" at line ";ERL
 8050 ENDPROC
