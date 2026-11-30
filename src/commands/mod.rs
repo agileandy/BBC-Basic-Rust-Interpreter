@@ -8,7 +8,7 @@
 
 use crate::executor::Executor;
 use crate::program::{parse_list_range, ProgramStore};
-use crate::runner::{run_program_with_outcome, run_typed_line, RunOutcome};
+use crate::runner::{run_program_with_outcome, run_typed_line_in, RunOutcome};
 use crate::tokenizer::{detokenize, expand_short_form, tokenize};
 
 /// Write one line of text through the executor, as `println!` does.
@@ -168,7 +168,7 @@ fn process_line(
         Ok(RunOutcome::Ended)
     } else {
         // Immediate mode: run the line with the control flow of a program line
-        run_typed_line(executor, program, &tokenized)
+        run_typed_line_in(executor, program, &tokenized)
     }
 }
 
@@ -304,24 +304,38 @@ fn load_program(
 ) -> Result<(), String> {
     let path = resolve_program_path(filename);
 
-    // Read file
-    let content = std::fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read file {}: {}", path, e))?;
-
-    // Read all lines into a new store. A bad line keeps the old program.
-    let loaded =
-        parse_program(&content).map_err(|e| format!("{} (program in memory unchanged)", e))?;
+    let loaded = read_program_file(&path).map_err(|fault| match fault {
+        LoadFault::Read(error) => format!("Failed to read file {}: {}", path, error),
+        LoadFault::Line(message) => format!("{} (program in memory unchanged)", message),
+    })?;
 
     // Replace the program and clear the variables, as NEW does. A% to Z% stay.
     *program = loaded;
-    // INSTALL searches the directory of this file first (issue #186)
-    program.set_file(Some(absolute_file(&path)));
     executor.clear_variables();
     // The handler line belongs to the old program
     executor.clear_error_handler();
 
     say!(executor, "Loaded from {}", path);
     Ok(())
+}
+
+/// Why a program file did not load.
+pub(crate) enum LoadFault {
+    /// The file did not read
+    Read(std::io::Error),
+    /// A line of the file did not tokenize, with the text of the fault
+    Line(String),
+}
+
+/// Read the program file at `path` into a new store, with the rules of
+/// LOAD. LOAD and the statement CHAIN (issue #240) use it. A bad line gives
+/// no store, so the old program stays.
+pub(crate) fn read_program_file(path: &str) -> Result<ProgramStore, LoadFault> {
+    let content = std::fs::read_to_string(path).map_err(LoadFault::Read)?;
+    let mut loaded = parse_program(&content).map_err(LoadFault::Line)?;
+    // INSTALL searches the directory of this file first (issue #186)
+    loaded.set_file(Some(absolute_file(path)));
+    Ok(loaded)
 }
 
 /// Tokenize each line of the file text into a new program store

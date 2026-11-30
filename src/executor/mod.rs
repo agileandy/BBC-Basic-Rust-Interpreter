@@ -1140,6 +1140,12 @@ impl Executor {
                 message: "INSTALL needs the run loop".to_string(),
                 line: None,
             }),
+            // The run loop executes CHAIN, because it replaces the program
+            // (issue #240)
+            Statement::Chain { .. } => Err(BBCBasicError::SyntaxError {
+                message: "CHAIN needs the run loop".to_string(),
+                line: None,
+            }),
             Statement::Trace { mode } => self.execute_trace(mode),
             Statement::PrintFile { handle, items } => self.execute_print_file(handle, items),
             Statement::InputFile { handle, targets } => self.execute_input_file(handle, targets),
