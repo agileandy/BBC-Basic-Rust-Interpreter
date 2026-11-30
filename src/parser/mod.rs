@@ -413,6 +413,11 @@ pub enum Statement {
         handle: Expression,
         position: Expression,
     },
+    /// EXT# assignment - set the length of a file (BBC BASIC 4, issue #242)
+    SetExt {
+        handle: Expression,
+        length: Expression,
+    },
     /// SAVEJSON file$, json$ - write a JSON text to a file (extension, issue #102)
     SaveJson { file: Expression, json: Expression },
     /// PLOT statement - general plotting with mode code
@@ -1189,6 +1194,11 @@ pub fn parse_statement(line: &TokenizedLine) -> Result<Statement> {
         // PTR# assignment (file I/O). The tokenizer gives PTR as 0x8F.
         Token::Keyword(0x8F | 0xCF) if matches!(tokens.get(1), Some(Token::Operator('#'))) => {
             parse_set_ptr_statement(&tokens[2..], line.line_number)
+        }
+
+        // EXT# assignment (file I/O, BBC BASIC 4). The tokenizer gives EXT as 0xA2.
+        Token::Keyword(0xA2) if matches!(tokens.get(1), Some(Token::Operator('#'))) => {
+            parse_set_ext_statement(&tokens[2..], line.line_number)
         }
 
         // Graphics statements
@@ -2398,6 +2408,23 @@ fn parse_set_ptr_statement(tokens: &[Token], line_number: Option<u16>) -> Result
     let position = parse_expression(&tokens[equals_pos + 1..])?;
 
     Ok(Statement::SetPtr { handle, position })
+}
+
+/// Parse EXT# assignment (file I/O, issue #242)
+fn parse_set_ext_statement(tokens: &[Token], line_number: Option<u16>) -> Result<Statement> {
+    // Format: EXT# handle = length
+    let equals_pos = tokens
+        .iter()
+        .position(|t| matches!(t, Token::Operator('=')))
+        .ok_or_else(|| BBCBasicError::SyntaxError {
+            message: "Expected = after file handle in EXT#".to_string(),
+            line: line_number,
+        })?;
+
+    let handle = parse_expression(&tokens[..equals_pos])?;
+    let length = parse_expression(&tokens[equals_pos + 1..])?;
+
+    Ok(Statement::SetExt { handle, length })
 }
 
 /// Parse PLOT statement: PLOT mode, x, y
