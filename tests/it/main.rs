@@ -219,3 +219,4 @@ mod issue_232_shell_time_limit_option;
 mod issue_235_cursor_context;
 mod issue_233_keyword_catalogue;
 mod issue_234_extension_catalogue;
+mod issue_236_suggestion_list;
