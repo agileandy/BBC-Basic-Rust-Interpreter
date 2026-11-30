@@ -48,6 +48,8 @@ const MODES: [Group; 3] = [
             ("Backspace", "delete left"),
             ("Delete", "delete right"),
             ("Ctrl-N", "renumber"),
+            ("Ctrl-Spc", "suggestions"),
+            ("Tab", "use suggestion"),
         ],
     },
     Group {

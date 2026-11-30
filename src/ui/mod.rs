@@ -337,11 +337,15 @@ impl App {
         match key.code {
             KeyCode::F(1) => self.help = Some(help::Help::default()),
             _ if is_ctrl(key, 'h') => self.help = Some(help::Help::default()),
-            // Tab never goes to a pane, so it never puts a tab in the text.
-            // Some terminals give Shift-Tab as Tab with Shift.
+            // Tab never puts a tab in the text. It goes to the editor only to
+            // accept a suggestion (issue #236). Some terminals give
+            // Shift-Tab as Tab with Shift.
             KeyCode::BackTab => self.set_mode(self.mode.previous()),
             KeyCode::Tab if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.set_mode(self.mode.previous())
+            }
+            KeyCode::Tab if self.mode == Mode::Edit && self.editor.is_suggesting() => {
+                let _ = self.editor.key(key, &mut self.context);
             }
             KeyCode::Tab => self.set_mode(self.mode.next()),
             _ if is_quit => self.ask_to_quit(),

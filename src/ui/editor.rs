@@ -5,6 +5,7 @@
 //! The line number of each line shows in its own dim column, but it stays
 //! part of the line text.
 
+use super::assist::complete::{self, Suggestions};
 use super::{theme, Context, Document, LineCache, LineMark, Outcome};
 use crate::program::ProgramStore;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -41,6 +42,8 @@ pub struct EditorPane {
     cache: LineCache,
     /// The size of the program in bytes at the last check
     size: usize,
+    /// The list of suggestions, while it shows (issue #236)
+    suggestions: Option<Suggestions>,
 }
 
 impl EditorPane {
@@ -58,6 +61,11 @@ impl EditorPane {
 
     pub fn marks(&self) -> &[LineMark] {
         &self.marks
+    }
+
+    /// True while the list of suggestions shows.
+    pub fn is_suggesting(&self) -> bool {
+        self.suggestions.is_some()
     }
 
     /// The text for the status line: the line, the column, the count of
@@ -82,6 +90,7 @@ impl EditorPane {
 
     /// The user leaves the edit mode: the text becomes the stored program.
     pub fn leave(&mut self, ctx: &mut Context) {
+        self.suggestions = None;
         ctx.program = self.check(&ctx.document);
     }
 
@@ -103,6 +112,12 @@ impl EditorPane {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let doc = &mut ctx.document;
+        if self.suggestion_key(key, doc) {
+            return Outcome::Used;
+        }
+        // A typed character or a Backspace matches an open list again. Each
+        // other key closes it.
+        let suggesting = self.suggestions.take().is_some();
         let last = doc.lines().len() - 1;
         let page = match self.page.get() {
             0 => DEFAULT_PAGE,
@@ -129,6 +144,9 @@ impl EditorPane {
             KeyCode::Backspace => {
                 self.backspace(doc);
                 self.check(doc);
+                if suggesting {
+                    self.suggest(doc, complete::OPEN);
+                }
             }
             KeyCode::Delete => {
                 self.delete(doc);
@@ -138,16 +156,72 @@ impl EditorPane {
             KeyCode::Char(c) if !ctrl && !alt => {
                 self.insert(doc, &typed_text(c));
                 self.check(doc);
+                let min_len = if suggesting {
+                    complete::OPEN
+                } else {
+                    complete::TYPED
+                };
+                self.suggest(doc, min_len);
             }
             _ => return Outcome::Ignored,
         }
         Outcome::Used
     }
 
+    /// Use a key for the list of suggestions: Ctrl-Space opens it, and the
+    /// selection keys, Tab, Enter after a selection move and Escape work on
+    /// an open list. Return false if the key must do its usual work.
+    fn suggestion_key(&mut self, key: KeyEvent, doc: &mut Document) -> bool {
+        // Some terminals give Ctrl-Space as a NUL character
+        let ctrl_space = key.code == KeyCode::Null
+            || (key.code == KeyCode::Char(' ') && key.modifiers.contains(KeyModifiers::CONTROL));
+        if ctrl_space {
+            self.suggest(doc, complete::ANY);
+            return true;
+        }
+        let Some(list) = &mut self.suggestions else {
+            return false;
+        };
+        let rows = complete::ROWS as isize;
+        match key.code {
+            KeyCode::Up => list.move_by(-1),
+            KeyCode::Down => list.move_by(1),
+            KeyCode::PageUp => list.move_by(-rows),
+            KeyCode::PageDown => list.move_by(rows),
+            KeyCode::Tab => self.accept(doc),
+            KeyCode::Enter if list.moved() => self.accept(doc),
+            KeyCode::Esc => self.suggestions = None,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Open the list for the word at the cursor, or close it if no list
+    /// shows for the word.
+    fn suggest(&mut self, doc: &Document, min_len: usize) {
+        self.suggestions = Suggestions::open(&doc.lines()[self.row], self.col, min_len);
+    }
+
+    /// Replace the word in progress with the selected name, and close the
+    /// list.
+    fn accept(&mut self, doc: &mut Document) {
+        let Some(list) = self.suggestions.take() else {
+            return;
+        };
+        let start = list.word_start();
+        for _ in start..self.col {
+            doc.remove(self.row, start);
+        }
+        self.col = start;
+        self.insert(doc, &list.replacement());
+        self.check(doc);
+    }
+
     /// Put pasted text at the cursor. A newline starts a new line with no
     /// line number, a tab becomes 2 spaces, and a carriage return and other
     /// control characters are left out.
     pub fn paste(&mut self, text: &str, ctx: &mut Context) {
+        self.suggestions = None;
         let doc = &mut ctx.document;
         for (index, part) in text.split('\n').enumerate() {
             if index > 0 {
@@ -300,7 +374,12 @@ impl EditorPane {
             }
         }
         let cursor_x = (cursor_x as u16).min(area.width.saturating_sub(1));
-        frame.set_cursor_position((area.x + cursor_x, area.y + (self.row - top) as u16));
+        let cursor_y = area.y + (self.row - top) as u16;
+        if let Some(list) = &self.suggestions {
+            let word_x = cursor_x.saturating_sub((self.col - list.word_start()) as u16);
+            list.draw(frame, area, area.x + word_x, cursor_y);
+        }
+        frame.set_cursor_position((area.x + cursor_x, cursor_y));
     }
 }
 

@@ -3,4 +3,5 @@
 //! suggestions and the syntax line.
 
 pub mod catalogue;
+pub mod complete;
 pub mod context;
