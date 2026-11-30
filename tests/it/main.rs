@@ -230,3 +230,4 @@ mod issue_241_width_statement;
 mod issue_239_clock_memory_assignment;
 mod issue_240_chain_in_program;
 mod issue_247_chain_empty_file;
+mod issue_246_compact_lines;
