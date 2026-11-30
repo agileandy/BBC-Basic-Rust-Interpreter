@@ -6,3 +6,4 @@ pub mod catalogue;
 pub mod complete;
 pub mod context;
 pub mod signature;
+pub mod program_names;
