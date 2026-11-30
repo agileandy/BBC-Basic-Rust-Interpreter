@@ -1,8 +1,8 @@
 10 REM The 2 example libraries of examples/lib (issue #186)
-20 REM Start the interpreter in the folder of the repository, then
-30 REM type: CHAIN "examples/library_demo.bas"
-40 INSTALL "examples/lib/strings"
-50 INSTALL "examples/lib/numbers"
+20 REM INSTALL finds lib/ from the folder of this program. Type
+30 REM CHAIN "examples/library_demo.bas" in the folder of the repository
+40 INSTALL "lib/strings"
+50 INSTALL "lib/numbers"
 60 PRINT "Strings"
 70 PRINT "[";FNtrim$("   trim me  ");"]"
 80 PRINT "[";FNpadleft$("42", 5);"]"
