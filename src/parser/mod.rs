@@ -1389,14 +1389,19 @@ fn parse_print_items(tokens: &[Token]) -> Result<Vec<PrintItem>> {
                     }
                 }
             }
-            // Handle SPC(expr)
+            // Handle SPC(expr). With no bracket, SPC takes the next factor,
+            // as in the BASIC 2 ROM (&8E84, &92E3): SPC3 is SPC(3).
             Token::Keyword(0x89) => {
                 pos += 1; // skip SPC keyword
-                if pos >= tokens.len() || !matches!(tokens[pos], Token::Separator('(')) {
+                if pos >= tokens.len() {
                     return Err(BBCBasicError::SyntaxError {
                         message: "Expected '(' after SPC".to_string(),
                         line: None,
                     });
+                }
+                if !matches!(tokens[pos], Token::Separator('(')) {
+                    items.push(PrintItem::Spc(parse_primary(tokens, &mut pos)?));
+                    continue;
                 }
                 pos += 1; // skip '('
 
