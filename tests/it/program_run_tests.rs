@@ -140,6 +140,20 @@ fn test_error_without_handler_stops_program() {
     assert_eq!(output, "START\n");
 }
 
+/// Run the lines of an example with the file of the example as the program
+/// file, as LOAD sets it, so that INSTALL searches the directory of the
+/// example (issue #253). Give the result.
+fn run_example(path: &std::path::Path, source: &[&str]) -> Result<(), String> {
+    let mut executor = bbc_basic_interpreter::executor::Executor::new();
+    let mut program = bbc_basic_interpreter::program::ProgramStore::new();
+    for line in source {
+        program
+            .store_line(bbc_basic_interpreter::tokenizer::tokenize(line).expect("line tokenizes"));
+    }
+    program.set_file(Some(path.to_string_lossy().into_owned()));
+    bbc_basic_interpreter::runner::run_program(&mut executor, &mut program)
+}
+
 #[test]
 fn test_each_example_program_runs_without_error() {
     let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
@@ -159,7 +173,7 @@ fn test_each_example_program_runs_without_error() {
             .lines()
             .filter(|line| line.trim_start().starts_with(|c: char| c.is_ascii_digit()))
             .collect();
-        match std::panic::catch_unwind(|| run(&lines).0) {
+        match std::panic::catch_unwind(|| run_example(&path, &lines)) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => failures.push(format!("{}: {}", name, e)),
             Err(_) => failures.push(format!("{}: panic", name)),

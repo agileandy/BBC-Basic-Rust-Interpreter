@@ -341,7 +341,7 @@ fn the_directory_of_the_program_comes_before_a_library_directory() {
 }
 
 #[test]
-fn a_name_with_a_directory_part_is_not_searched() {
+fn a_name_with_a_directory_part_skips_the_library_directories() {
     let library_dir = test_dir("directory_part");
     fs::create_dir_all(library_dir.join("sub")).expect("sub directory is made");
     write_library(
