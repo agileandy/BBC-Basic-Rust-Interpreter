@@ -41,7 +41,8 @@ pub struct Entry {
     pub name: &'static str,
     pub kind: Kind,
     /// One or more syntax forms. Each one starts with `name`, except the
-    /// forms of `EACH`, which start with `FOR EACH` and `NEXT EACH`.
+    /// forms of `EACH`, which start with `FOR EACH` and `NEXT EACH`, and the
+    /// form of `IN`, which is the form of `FOR EACH`.
     pub forms: &'static [Form],
     /// One line of 1 to 60 characters
     pub summary: &'static str,
@@ -481,6 +482,12 @@ static ENTRIES: &[Entry] = &[
             form("IF condition THEN", &[]),
         ],
         "Run statements only if a condition is TRUE",
+    ),
+    ext(
+        "IN",
+        Statement,
+        &[form("FOR EACH v IN collection", &[])],
+        "The list or the map of a FOR EACH loop",
     ),
     entry(
         "INKEY",
@@ -1360,6 +1367,12 @@ static ENTRIES: &[Entry] = &[
         Function,
         &[form("TOJSON$(handle)", &["handle"])],
         "A list or a map as JSON text",
+    ),
+    entry(
+        "TOP",
+        Value,
+        &[form("TOP", &[])],
+        "The address of the end of the program",
     ),
     entry(
         "TRACE",

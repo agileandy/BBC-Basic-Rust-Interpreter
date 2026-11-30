@@ -59,6 +59,7 @@ const EXTENSION_NAMES: &[&str] = &[
     "MAPCLEAR",
     // FOR EACH v IN collection
     "EACH",
+    "IN",
     // JSON and collections
     "JSONTOLIST",
     "JSONTOMAP",
@@ -196,6 +197,15 @@ fn each_is_a_statement_with_the_form_of_for_each() {
         .forms
         .iter()
         .all(|form| !form.syntax.contains("EACH")));
+}
+
+#[test]
+fn in_is_a_statement_with_the_form_of_for_each() {
+    let in_entry = find("IN").expect("IN is in the catalogue");
+
+    assert_eq!(in_entry.kind, Kind::Statement);
+    assert!(in_entry.extension);
+    assert_eq!(in_entry.forms[0].syntax, "FOR EACH v IN collection");
 }
 
 #[test]

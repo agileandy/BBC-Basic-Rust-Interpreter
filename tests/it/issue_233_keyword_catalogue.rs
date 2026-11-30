@@ -12,8 +12,17 @@ use crate::common::run_with_limit;
 
 /// The keywords that are not tokens. The parser finds OF, WHEN, OTHERWISE,
 /// ENDCASE and INSTALL by their place on the line (issues #107 and #185).
-/// The executor finds SUMLEN by its name before `(` (issue #188).
-const POSITION_KEYWORDS: &[&str] = &["OF", "WHEN", "OTHERWISE", "ENDCASE", "INSTALL", "SUMLEN"];
+/// The executor finds SUMLEN by its name before `(` (issue #188). The
+/// executor finds TOP by its name, as a value (issue #234).
+const POSITION_KEYWORDS: &[&str] = &[
+    "OF",
+    "WHEN",
+    "OTHERWISE",
+    "ENDCASE",
+    "INSTALL",
+    "SUMLEN",
+    "TOP",
+];
 
 /// The token names of the 4 tokenizer tables.
 fn token_names() -> HashSet<String> {
@@ -137,12 +146,17 @@ fn each_entry_has_a_form_and_each_form_starts_with_the_name() {
     for entry in entries() {
         assert!(!entry.forms.is_empty(), "{} has no form", entry.name);
         for form in entry.forms {
-            // The user types EACH after FOR or NEXT (issue #234)
+            // The user types EACH after FOR or NEXT, and IN after
+            // FOR EACH v (issue #234)
             let syntax = match entry.name {
                 "EACH" => form
                     .syntax
                     .strip_prefix("FOR ")
                     .or_else(|| form.syntax.strip_prefix("NEXT "))
+                    .unwrap_or(form.syntax),
+                "IN" => form
+                    .syntax
+                    .strip_prefix("FOR EACH v ")
                     .unwrap_or(form.syntax),
                 _ => form.syntax,
             };
@@ -226,6 +240,9 @@ fn the_kinds_follow_the_plan() {
     assert_eq!(kind("RUN"), Some(Kind::Command));
     assert_eq!(kind("PI"), Some(Kind::Value));
     assert_eq!(kind("TIME"), Some(Kind::Value));
+    assert_eq!(kind("TOP"), Some(Kind::Value));
+    assert!(!find("TOP").is_some_and(|entry| entry.extension));
+    assert_eq!(find("TIME$"), None);
     assert_eq!(kind("MOD"), Some(Kind::Operator));
     assert_eq!(kind("MID$"), Some(Kind::Function));
     assert_eq!(kind("CIRCLE"), Some(Kind::Statement));
