@@ -5,6 +5,8 @@
 
 mod advanced_graphics_tests;
 mod common;
+#[cfg(unix)]
+mod example_neuralnet;
 mod graphics_tests;
 mod issue_101_colour;
 mod issue_102_json_load_save;
