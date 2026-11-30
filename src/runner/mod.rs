@@ -591,6 +591,20 @@ pub fn run_program_with_outcome(
     executor: &mut Executor,
     program: &mut ProgramStore,
 ) -> Result<RunOutcome, String> {
+    if program.is_empty() {
+        return Err("No program to run".to_string());
+    }
+    run_chain_loop(executor, program)
+}
+
+/// Run the stored program, then each program that a CHAIN loads.
+///
+/// A chained program with no lines ends the run with no error, as in the
+/// BASIC 2 ROM: CHAIN jumps into RUN, and RUN runs from PAGE (issue #247).
+fn run_chain_loop(
+    executor: &mut Executor,
+    program: &mut ProgramStore,
+) -> Result<RunOutcome, String> {
     loop {
         match run_program_once(executor, program)? {
             RunEnd::Outcome(outcome) => return Ok(outcome),
@@ -601,10 +615,6 @@ pub fn run_program_with_outcome(
 
 /// Run the stored program from its first line one time.
 fn run_program_once(executor: &mut Executor, program: &ProgramStore) -> Result<RunEnd, String> {
-    if program.is_empty() {
-        return Err("No program to run".to_string());
-    }
-
     // Reset and collect all DATA statements before execution begins.
     // This lets READ access DATA regardless of program flow (GOTO, etc.)
     executor.reset_data();
@@ -685,7 +695,7 @@ pub fn run_typed_line(
 ) -> Result<RunOutcome, String> {
     match typed_line_once(executor, program, line)? {
         RunEnd::Outcome(outcome) => Ok(outcome),
-        RunEnd::Chain(mut chained) => run_program_with_outcome(executor, &mut chained),
+        RunEnd::Chain(mut chained) => run_chain_loop(executor, &mut chained),
     }
 }
 
@@ -700,7 +710,7 @@ pub fn run_typed_line_in(
         RunEnd::Outcome(outcome) => Ok(outcome),
         RunEnd::Chain(chained) => {
             *program = *chained;
-            run_program_with_outcome(executor, program)
+            run_chain_loop(executor, program)
         }
     }
 }
