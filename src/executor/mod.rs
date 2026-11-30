@@ -25,7 +25,7 @@ use crate::library::LibraryStore;
 use crate::memory::MemoryManager;
 use crate::parser::{
     BinaryOperator, DataValue, DimItem, Expression, Indirection, InputItem, MemberPath, Statement,
-    TraceMode,
+    SystemValue, TraceMode,
 };
 use crate::program::{Position, TYPED_LINE};
 use crate::variables::{
@@ -757,10 +757,14 @@ pub struct Executor {
     next_loop_line: Option<Position>,
     // Start instant: TIME counts centiseconds from here
     start_time: std::time::Instant,
+    // The TIME value at `start_time`. `TIME = n` sets it (issue #239).
+    time_base: i32,
     // Size in bytes of the stored program: TOP is PAGE plus this size
     program_size: usize,
-    // Bytes that `DIM name size` reserved above TOP. The next block starts
-    // at TOP plus this count.
+    // The value of `LOMEM =` (issue #239). None: LOMEM is TOP.
+    lomem: Option<u16>,
+    // Bytes that `DIM name size` reserved above LOMEM. The next block
+    // starts at LOMEM plus this count.
     dim_space_used: usize,
     // Replies for INPUT, used before stdin (for testing)
     input_queue: VecDeque<String>,
@@ -836,7 +840,9 @@ impl Executor {
             next_file_handle: 1,
             next_loop_line: None,
             start_time: std::time::Instant::now(),
+            time_base: 0,
             program_size: 0,
+            lomem: None,
             dim_space_used: 0,
             input_queue: VecDeque::new(),
             key_queue: VecDeque::new(),
@@ -1152,6 +1158,9 @@ impl Executor {
                 let handle = self.eval_integer(handle)?;
                 let length = self.eval_integer(length)?;
                 self.set_ext(handle, length)
+            }
+            Statement::SetSystemValue { target, value } => {
+                self.execute_set_system_value(*target, value)
             }
             Statement::SaveJson { file, json } => {
                 let file = self.eval_string(file)?;
@@ -2263,7 +2272,7 @@ impl Executor {
             return Err(BBCBasicError::BadDim);
         }
         let bytes = (size as i64 + 1) as usize;
-        let address = self.top() as usize + self.dim_space_used;
+        let address = self.lomem_value() as usize + self.dim_space_used;
         if address + bytes > self.memory.get_himem() as usize {
             return Err(BBCBasicError::NoRoom);
         }
@@ -2606,8 +2615,10 @@ impl Executor {
     /// LOCAL scopes, remove all lists, move the DATA pointer to the first value and remove a
     /// VDU command that is not complete. The
     /// resident integer variables A% to Z%, the procedures and the
-    /// functions stay. CLEAR, RUN, NEW, LOAD and CHAIN use this.
+    /// functions stay. LOMEM becomes TOP again. CLEAR, RUN, NEW, LOAD and
+    /// CHAIN use this.
     pub fn clear_variables(&mut self) {
+        self.lomem = None;
         self.vdu_queue.clear();
         self.collections.clear();
         self.variables.clear();
@@ -2920,6 +2931,33 @@ impl Executor {
         self.memory.get_page() as i32 + self.program_size as i32
     }
 
+    /// The start of the variables: the value of `LOMEM =`, else TOP
+    fn lomem_value(&self) -> i32 {
+        self.lomem.map_or_else(|| self.top(), i32::from)
+    }
+
+    /// Execute `TIME =`, `PAGE =`, `LOMEM =` or `HIMEM =` as the BASIC 2
+    /// ROM does (&925D to &92D7). The ROM does no range check: HIMEM and
+    /// LOMEM keep the low 16 bits of the value. `LOMEM =` removes the
+    /// variables, except A% to Z%, and the DIM blocks (&BD2F).
+    fn execute_set_system_value(&mut self, target: SystemValue, value: &Expression) -> Result<()> {
+        let value = self.eval_integer(value)?;
+        match target {
+            SystemValue::Time => {
+                self.start_time = std::time::Instant::now();
+                self.time_base = value;
+            }
+            SystemValue::Page => self.memory.set_page(value as u16),
+            SystemValue::Himem => self.memory.set_himem(value as u16),
+            SystemValue::Lomem => {
+                self.lomem = Some(value as u16);
+                self.variables.clear();
+                self.reset_dim_space();
+            }
+        }
+        Ok(())
+    }
+
     /// The body of `eval_integer`, inside one evaluation level
     fn eval_integer_level(&mut self, expr: &Expression) -> Result<i32> {
         // An operation that can give a fraction part, such as `/`, uses real
@@ -2950,20 +2988,24 @@ impl Executor {
             Expression::Variable(name) => {
                 // Check for pseudo-variables first
                 if name == "TIME" {
-                    // TIME returns centiseconds since the executor started.
-                    // A count from the Unix epoch does not fit in an i32.
+                    // TIME returns centiseconds since the executor started,
+                    // or since `TIME = n`, plus n. A count from the Unix
+                    // epoch does not fit in an i32.
                     let centiseconds = self.start_time.elapsed().as_millis() / 10;
-                    return Ok(centiseconds as i32);
+                    return Ok(self.time_base.wrapping_add(centiseconds as i32));
                 } else if name == "HIMEM" {
                     // HIMEM returns top of available memory
                     return Ok(self.memory.get_himem() as i32);
                 } else if name == "PAGE" {
                     // PAGE returns the start of program memory
                     return Ok(self.memory.get_page() as i32);
-                } else if name == "TOP" || name == "LOMEM" {
+                } else if name == "TOP" {
                     // TOP returns the first free address after the program.
-                    // LOMEM, the start of the variables, is equal to TOP.
                     return Ok(self.top());
+                } else if name == "LOMEM" {
+                    // LOMEM, the start of the variables, is TOP until
+                    // `LOMEM = n` sets it
+                    return Ok(self.lomem_value());
                 } else if name == "ERR" {
                     // ERR returns the last error number (0 if no error)
                     return Ok(self

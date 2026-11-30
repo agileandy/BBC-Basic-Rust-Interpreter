@@ -188,6 +188,15 @@ pub enum TraceMode {
     Below(Expression),
 }
 
+/// A system value that a program can set with `name = expr` (issue #239)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SystemValue {
+    Time,
+    Page,
+    Lomem,
+    Himem,
+}
+
 /// BBC BASIC statements
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
@@ -417,6 +426,11 @@ pub enum Statement {
     SetExt {
         handle: Expression,
         length: Expression,
+    },
+    /// `TIME =`, `PAGE =`, `LOMEM =` or `HIMEM =` (issue #239)
+    SetSystemValue {
+        target: SystemValue,
+        value: Expression,
     },
     /// SAVEJSON file$, json$ - write a JSON text to a file (extension, issue #102)
     SaveJson { file: Expression, json: Expression },
@@ -1196,6 +1210,13 @@ pub fn parse_statement(line: &TokenizedLine) -> Result<Statement> {
         // EXT# assignment (file I/O, BBC BASIC 4). The tokenizer gives EXT as 0xA2.
         Token::Keyword(0xA2) if matches!(tokens.get(1), Some(Token::Operator('#'))) => {
             parse_set_ext_statement(&tokens[2..], line.line_number)
+        }
+
+        // TIME =, PAGE =, LOMEM = and HIMEM = (issue #239)
+        Token::Keyword(token @ (0x90..=0x93 | 0xD0..=0xD3))
+            if matches!(tokens.get(1), Some(Token::Operator('='))) =>
+        {
+            parse_set_system_value(*token, &tokens[2..])
         }
 
         // Graphics statements
@@ -2425,6 +2446,22 @@ fn parse_set_ext_statement(tokens: &[Token], line_number: Option<u16>) -> Result
     let length = parse_expression(&tokens[equals_pos + 1..])?;
 
     Ok(Statement::SetExt { handle, length })
+}
+
+/// Parse the value of `TIME =`, `PAGE =`, `LOMEM =` or `HIMEM =`. The
+/// token is the function form (0x90 to 0x93) or the statement form
+/// (0xD0 to 0xD3) of the name.
+fn parse_set_system_value(token: u8, tokens: &[Token]) -> Result<Statement> {
+    let target = match token & 0x0F {
+        0x00 => SystemValue::Page,
+        0x01 => SystemValue::Time,
+        0x02 => SystemValue::Lomem,
+        _ => SystemValue::Himem,
+    };
+    Ok(Statement::SetSystemValue {
+        target,
+        value: parse_expression(tokens)?,
+    })
 }
 
 /// Parse PLOT statement: PLOT mode, x, y
