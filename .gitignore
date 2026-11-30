@@ -62,3 +62,6 @@ doc/
 
 # The model file of examples/neural.bas (issue #250)
 neural_models.json
+
+# The MNIST data of examples/mnist.bas (issue #254): download, do not commit
+mnist/
