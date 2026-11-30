@@ -100,7 +100,12 @@ fn test_failed_chain_runs_nothing() {
     let (status, output) = run(&dir, &["5 PRINT 999", "CHAIN \"prog.bas\"", "EXIT"]);
 
     assert!(status.success());
-    assert!(output.contains(UNCHANGED), "{}", output);
+    // The CHAIN statement tells the bad line of the file (issue #240)
+    assert!(
+        output.contains("Error: Syntax error: Bad line 2 in the chained file:"),
+        "{}",
+        output
+    );
     assert!(!output.contains("111"), "{}", output);
     assert!(!output.contains("999"), "{}", output);
     std::fs::remove_dir_all(&dir).ok();

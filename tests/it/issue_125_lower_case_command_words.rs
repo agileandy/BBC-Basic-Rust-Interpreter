@@ -144,11 +144,13 @@ fn test_lower_case_save_load_and_chain_still_work() {
 
     assert!(output.contains("Saved to prog.bbas\n"), "output: {output}");
     assert!(output.contains("10 PRINT 42\n"), "output: {output}");
+    // Only LOAD tells the file: CHAIN is the statement, which runs the
+    // program with no message (issue #240)
     assert_eq!(
         output.matches("Loaded from prog.bbas\n").count(),
-        2,
+        1,
         "output: {output}"
     );
-    assert!(output.contains("42\n"), "output: {output}");
+    assert!(output.contains(">         42\n"), "output: {output}");
     let _ = std::fs::remove_dir_all(&dir);
 }

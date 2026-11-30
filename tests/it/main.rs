@@ -228,3 +228,4 @@ mod issue_242_ext_assignment;
 mod issue_243_return_extra_text;
 mod issue_241_width_statement;
 mod issue_239_clock_memory_assignment;
+mod issue_240_chain_in_program;

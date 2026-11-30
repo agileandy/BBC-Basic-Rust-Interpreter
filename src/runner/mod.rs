@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Bound;
 use std::rc::Rc;
 
+use crate::commands::{read_program_file, LoadFault};
 use crate::error::BBCBasicError;
 use crate::executor::{ErrorHandler, Executor, FunctionBody, Interrupt, ResultEvaluator};
 use crate::library::{fault_at, read_library, Library};
@@ -28,6 +29,16 @@ enum Flow {
     Quit,
     /// A `=expr` statement ended a multi-line function
     FnReturn(Expression),
+    /// CHAIN loaded this program: stop the run and run it (issue #240)
+    Chain(Box<ProgramStore>),
+}
+
+/// How a run of the run loop ended without an error.
+enum RunEnd {
+    /// The run ended as `RunOutcome` tells
+    Outcome(RunOutcome),
+    /// CHAIN loaded this program: run it from its first line (issue #240)
+    Chain(Box<ProgramStore>),
 }
 
 /// One item of the run list of a line.
@@ -517,6 +528,8 @@ enum BodyAbort {
     Stop,
     /// QUIT in the function body
     Quit,
+    /// CHAIN in the function body loaded this program (issue #240)
+    Chain(Box<ProgramStore>),
 }
 
 /// What a failed function body run tells the main run loop.
@@ -571,10 +584,23 @@ pub fn run_program(executor: &mut Executor, program: &mut ProgramStore) -> Resul
 }
 
 /// Run the stored program from its first line and tell how it ended.
+///
+/// A CHAIN statement replaces the program with the program that it loaded,
+/// and that program runs from its first line, as after RUN (issue #240).
 pub fn run_program_with_outcome(
     executor: &mut Executor,
     program: &mut ProgramStore,
 ) -> Result<RunOutcome, String> {
+    loop {
+        match run_program_once(executor, program)? {
+            RunEnd::Outcome(outcome) => return Ok(outcome),
+            RunEnd::Chain(chained) => *program = *chained,
+        }
+    }
+}
+
+/// Run the stored program from its first line one time.
+fn run_program_once(executor: &mut Executor, program: &ProgramStore) -> Result<RunEnd, String> {
     if program.is_empty() {
         return Err("No program to run".to_string());
     }
@@ -649,11 +675,42 @@ pub fn run_program_with_outcome(
 /// the LOCAL scopes are as before the line, also after an error. An error in
 /// a stored line goes to the ON ERROR handler. An error in the typed line
 /// does not.
+///
+/// A CHAIN runs the program that it loaded. This program store does not
+/// change: `run_typed_line_in` replaces the program.
 pub fn run_typed_line(
     executor: &mut Executor,
     program: &ProgramStore,
     line: &TokenizedLine,
 ) -> Result<RunOutcome, String> {
+    match typed_line_once(executor, program, line)? {
+        RunEnd::Outcome(outcome) => Ok(outcome),
+        RunEnd::Chain(mut chained) => run_program_with_outcome(executor, &mut chained),
+    }
+}
+
+/// Do `run_typed_line`. A CHAIN replaces the program with the program that
+/// it loaded, then runs it (issue #240).
+pub fn run_typed_line_in(
+    executor: &mut Executor,
+    program: &mut ProgramStore,
+    line: &TokenizedLine,
+) -> Result<RunOutcome, String> {
+    match typed_line_once(executor, program, line)? {
+        RunEnd::Outcome(outcome) => Ok(outcome),
+        RunEnd::Chain(chained) => {
+            *program = *chained;
+            run_program_with_outcome(executor, program)
+        }
+    }
+}
+
+/// Run the typed line one time, as `run_typed_line` tells.
+fn typed_line_once(
+    executor: &mut Executor,
+    program: &ProgramStore,
+    line: &TokenizedLine,
+) -> Result<RunEnd, String> {
     let statements = parse_line(line).map_err(|e| error_text(&e, TYPED_LINE))?;
     let typed_items = flatten_line(statements);
     for item in &typed_items {
@@ -963,6 +1020,44 @@ fn add_installed_libraries(executor: &mut Executor, lines: &RunLines) -> Result<
     Ok(())
 }
 
+/// Run `CHAIN file$`: load the program file with the rules of LOAD (issue
+/// #240). The run then stops, and the caller runs the loaded program. A file
+/// that is not there gives File not found, as INSTALL does. An empty name
+/// and a bad line give a syntax error. ON ERROR can catch each of them.
+fn chain_program(executor: &mut Executor, file: &Expression) -> Result<Flow, StepError> {
+    let name = executor.eval_file_name(file)?;
+    let syntax_error = |message: String| BBCBasicError::SyntaxError {
+        message,
+        line: None,
+    };
+    // The text of LOAD "" at the prompt
+    if name.is_empty() {
+        return Err(syntax_error("Filename cannot be empty".to_string()).into());
+    }
+    let path = crate::commands::resolve_program_path(&name);
+    let chained = read_program_file(&path).map_err(|fault| match fault {
+        LoadFault::Read(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            BBCBasicError::FileNotFound(path.clone())
+        }
+        LoadFault::Read(error) => BBCBasicError::DiskError(format!("{}: {}", path, error)),
+        LoadFault::BadLine(place, error) => {
+            let detail = match error {
+                BBCBasicError::SyntaxError { message, .. } => message,
+                other => other.to_string(),
+            };
+            syntax_error(format!(
+                "Bad line {} in the chained file: {}",
+                place, detail
+            ))
+        }
+        LoadFault::NoLineNumber(place, text) => syntax_error(format!(
+            "Bad line {} in the chained file: no line number: {}",
+            place, text
+        )),
+    })?;
+    Ok(Flow::Chain(Box::new(chained)))
+}
+
 /// Run `INSTALL file$`: load the file as a library, and add its routines
 /// (issue #185). A library with the same supplied name that is already
 /// installed is not loaded again. A file that is not there gives File not
@@ -1074,7 +1169,7 @@ fn run_lines(
     lines: &RunLines,
     failure: &RefCell<BodyFailure>,
     start: Option<Position>,
-) -> Result<RunOutcome, String> {
+) -> Result<RunEnd, String> {
     let local_depth = executor.local_depth();
     // The main run can return through each open GOSUB (CONT in a GOSUB)
     let mut cursor = Cursor::new(lines, start, local_depth, 0);
@@ -1103,7 +1198,8 @@ fn run_lines(
             }
             Ok(Flow::Jumped) => continue,
             Ok(Flow::Stop) => break,
-            Ok(Flow::Quit) => return Ok(RunOutcome::Quit),
+            Ok(Flow::Quit) => return Ok(RunEnd::Outcome(RunOutcome::Quit)),
+            Ok(Flow::Chain(chained)) => return Ok(RunEnd::Chain(chained)),
             Ok(Flow::FnReturn(_)) => {
                 return Err(format!("= without FN call{}", set.at_line(line_number)));
             }
@@ -1114,7 +1210,7 @@ fn run_lines(
         // An Escape that came during the statement wins over its error, as
         // at the next stop check.
         let error = match (executor.take_interrupt(), error) {
-            (Some(Interrupt::Quit), _) => return Ok(RunOutcome::Quit),
+            (Some(Interrupt::Quit), _) => return Ok(RunEnd::Outcome(RunOutcome::Quit)),
             (Some(Interrupt::Escape), StepError::Runtime(_) | StepError::RuntimeAt(..)) => {
                 StepError::Runtime(BBCBasicError::Escape)
             }
@@ -1133,7 +1229,8 @@ fn run_lines(
 
         match (body.abort, error) {
             (Some(BodyAbort::Stop), _) => break,
-            (Some(BodyAbort::Quit), _) => return Ok(RunOutcome::Quit),
+            (Some(BodyAbort::Quit), _) => return Ok(RunEnd::Outcome(RunOutcome::Quit)),
+            (Some(BodyAbort::Chain(chained)), _) => return Ok(RunEnd::Chain(chained)),
             (Some(BodyAbort::Fatal(message)), _) | (None, StepError::Fatal(message)) => {
                 return Err(message);
             }
@@ -1198,7 +1295,7 @@ fn run_lines(
         }
     }
 
-    Ok(RunOutcome::Ended)
+    Ok(RunEnd::Outcome(RunOutcome::Ended))
 }
 
 /// Run the body of a multi-line function, from the statement after its DEF
@@ -1243,6 +1340,9 @@ fn run_function_body(
             Ok(Flow::Jumped) => continue,
             Ok(Flow::Stop) => return abort_program(failure, line_number, BodyAbort::Stop),
             Ok(Flow::Quit) => return abort_program(failure, line_number, BodyAbort::Quit),
+            Ok(Flow::Chain(chained)) => {
+                return abort_program(failure, line_number, BodyAbort::Chain(chained))
+            }
             Ok(Flow::FnReturn(value)) => evaluate(executor, &value).map_err(StepError::Runtime),
             Err(error) => Err(error),
         };
@@ -1449,6 +1549,7 @@ fn step(
             install_library(executor, program.all, file)?;
             return Ok(Flow::Next);
         }
+        Statement::Chain { file } => return chain_program(executor, file),
         // RESTORE +n: the DATA of the line n lines after this line, in the
         // line set of this line. It is the RESTORE of a library, which has
         // no line numbers (bbcwin5.html#install, bbcwin7.html#restore).

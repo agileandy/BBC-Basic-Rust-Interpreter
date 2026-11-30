@@ -505,6 +505,9 @@ pub enum Statement {
     /// INSTALL file$ - load a library file of procedures and functions
     /// (issue #185). The run loop executes it.
     Install { file: Expression },
+    /// CHAIN file$ - load the program file and run it (issue #240). The run
+    /// loop executes it.
+    Chain { file: Expression },
     /// A star command: the text after the `*` to the end of the line
     /// (issue #29). `src/oscli` runs it.
     StarCommand { text: String },
@@ -1257,6 +1260,11 @@ pub fn parse_statement(line: &TokenizedLine) -> Result<Statement> {
         Token::StarCommand(text) => Ok(Statement::StarCommand { text: text.clone() }),
         Token::Keyword(0xFF) => Ok(Statement::Oscli {
             command: parse_expression(&tokens[1..])?,
+        }),
+
+        // CHAIN file$ (issue #240)
+        Token::Keyword(0xD7) => Ok(Statement::Chain {
+            file: parse_expression(&tokens[1..])?,
         }),
 
         // Extended statements (0xC8 prefix)
