@@ -447,6 +447,9 @@ pub enum Statement {
     Colour { colour: Expression },
     /// VDU statement - send bytes to the display
     Vdu { items: Vec<VduItem> },
+    /// WIDTH statement - the column where PRINT starts a new line; 0 is no
+    /// limit (issue #241)
+    Width { width: Expression },
     /// ELLIPSE statement - draw an ellipse. ELLIPSE FILL draws a filled ellipse
     Ellipse {
         x: Expression,
@@ -1225,6 +1228,9 @@ pub fn parse_statement(line: &TokenizedLine) -> Result<Statement> {
 
         // VDU statement
         Token::Keyword(0xEF) => parse_vdu_statement(&tokens[1..], line.line_number),
+
+        // WIDTH statement (issue #241)
+        Token::Keyword(0xFE) => parse_width_statement(&tokens[1..], line.line_number),
 
         // A star command and OSCLI (issue #29)
         Token::StarCommand(text) => Ok(Statement::StarCommand { text: text.clone() }),
@@ -3211,6 +3217,19 @@ fn parse_vdu_statement(tokens: &[Token], line_number: Option<u16>) -> Result<Sta
         });
     }
     Ok(Statement::Vdu { items })
+}
+
+/// Parse WIDTH statement: WIDTH n, where n is an expression (issue #241)
+fn parse_width_statement(tokens: &[Token], line_number: Option<u16>) -> Result<Statement> {
+    if tokens.is_empty() {
+        return Err(BBCBasicError::SyntaxError {
+            message: "WIDTH requires a value".to_string(),
+            line: line_number,
+        });
+    }
+
+    let width = parse_expression(tokens)?;
+    Ok(Statement::Width { width })
 }
 
 /// Parse TRACE statement
