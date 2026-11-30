@@ -474,6 +474,11 @@ fn tokenize_text(source_line: &str, line_numbers: bool, rom_rule: bool) -> Resul
                     &keyword_map,
                     &extended_map,
                 )
+            } else if starts_statement(&tokens) && starts_definition(&chars) {
+                // DEFFNname and DEFPROCname at the start of a statement are
+                // DEF and the name. The first reading of DEFFNa(r)=r*2 parses
+                // as an array assignment, so the ROM reading does not run.
+                chars.by_ref().take("DEF".len()).collect()
             } else {
                 take_word(&mut chars, &keyword_map)
             };
@@ -1199,6 +1204,17 @@ const EXTENSION_NAMES: &[&str] = &[
 /// name characters of the ROM (&8926) are letters, digits and `_`.
 fn is_name_character(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
+}
+
+/// True if the text starts with DEFFN or DEFPROC in upper case and a name.
+/// No variable name can usefully start with these letters.
+fn starts_definition(chars: &std::iter::Peekable<std::str::Chars>) -> bool {
+    let text: String = chars.clone().take("DEFPROC".len() + 1).collect();
+    ["DEFFN", "DEFPROC"].into_iter().any(|start| {
+        text.strip_prefix(start)
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(is_name_character)
+    })
 }
 
 /// Take a word with the rule of this interpreter: letters, digits, `_`, `%`

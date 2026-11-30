@@ -150,6 +150,47 @@ fn compact_procedure_definition_runs() {
     );
 }
 
+/// The first reading of DEFFNTWICE(N)=2*N parses as an array assignment, so
+/// a statement that starts with DEFFN or DEFPROC is DEF in the first reading
+#[test]
+fn compact_one_line_functions_run() {
+    let (result, output) = run_with_limit(&[
+        "10 PRINT FNTWICE(4);FNarea(3)",
+        "20 END",
+        "30 DEFFNTWICE(N)=2*N",
+        "40 DEFFNarea(r)=r*2",
+    ]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "         86\n");
+    assert_eq!(listed("30 DEFFNTWICE(N)=2*N"), "30 DEF FNTWICE(N) = 2 * N");
+}
+
+#[test]
+fn compact_multi_line_function_runs() {
+    let (result, output) = run_with_limit(&[
+        "10 PRINT FNsum(2,3)",
+        "20 END",
+        "30 DEFFNsum(a,b)",
+        "40 =a+b",
+    ]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "         5\n");
+}
+
+#[test]
+fn names_that_start_with_def_still_work() {
+    let (result, output) = run_with_limit(&[
+        "10 DEFAULT=3:DEFINE=4",
+        "20 DIM DEFS(2):DEFS(1)=5",
+        "30 PRINT DEFAULT;DEFINE;DEFS(1)",
+    ]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "         345\n");
+}
+
 /// In the ROM rule, a name ends at its `%` or `$`. The first reading of
 /// PRINTA%MOD3 fails, so the second reading is used.
 #[test]
