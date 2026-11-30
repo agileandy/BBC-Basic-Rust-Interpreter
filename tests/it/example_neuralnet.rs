@@ -109,3 +109,54 @@ fn test_neuralnet_asks_again_after_a_bad_activation_name() {
         "{output}"
     );
 }
+
+/// Make an empty directory with no link to `examples`
+fn empty_temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "bbc_example_neuralnet_{name}_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir is created");
+    dir
+}
+
+/// The CHAIN command with the full path of the program
+fn chain_full_path() -> String {
+    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/neuralnet.bas");
+    format!("CHAIN \"{}\"", program.display())
+}
+
+#[test]
+fn test_neuralnet_runs_from_a_folder_that_is_not_the_repository() {
+    let dir = empty_temp_dir("other_folder");
+    let chain = chain_full_path();
+
+    let (_, output) = run_in_dir(&dir, &[&chain, "1", "", "", "", "EXIT"]);
+
+    let left = std::fs::read_dir(&dir)
+        .expect("temp dir is readable")
+        .count();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!output.contains("Error"), "the program stopped:\n{output}");
+    assert_eq!(result_value(&output, "accuracy"), 100.0, "{output}");
+    assert_eq!(left, 0, "the run left files:\n{output}");
+}
+
+#[test]
+fn test_neuralnet_shows_an_error_and_stops_when_it_cannot_write_its_layer_code() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = empty_temp_dir("read_only");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
+        .expect("permissions are set");
+    let chain = chain_full_path();
+
+    // run_in_dir panics if the interpreter does not end
+    let (_, output) = run_in_dir(&dir, &[&chain, "1", "", "", "", "EXIT"]);
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+        .expect("permissions are set");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(output.contains("Error"), "no error message:\n{output}");
+    assert!(output.contains("Goodbye"), "EXIT did not run:\n{output}");
+}
