@@ -12,8 +12,17 @@ use crate::common::run_with_limit;
 
 /// The keywords that are not tokens. The parser finds OF, WHEN, OTHERWISE,
 /// ENDCASE and INSTALL by their place on the line (issues #107 and #185).
-/// The executor finds SUMLEN by its name before `(` (issue #188).
-const POSITION_KEYWORDS: &[&str] = &["OF", "WHEN", "OTHERWISE", "ENDCASE", "INSTALL", "SUMLEN"];
+/// The executor finds SUMLEN by its name before `(` (issue #188). The
+/// executor finds TOP by its name, as a value (issue #234).
+const POSITION_KEYWORDS: &[&str] = &[
+    "OF",
+    "WHEN",
+    "OTHERWISE",
+    "ENDCASE",
+    "INSTALL",
+    "SUMLEN",
+    "TOP",
+];
 
 /// The token names of the 4 tokenizer tables.
 fn token_names() -> HashSet<String> {
@@ -67,11 +76,13 @@ fn no_name_is_in_the_catalogue_and_in_not_listed() {
 }
 
 #[test]
-fn each_entry_name_is_known_to_the_tokenizer() {
+fn each_entry_name_that_is_not_an_extension_is_known_to_the_tokenizer() {
     let tokens = token_names();
 
+    // The extension names are not token names (issue #234)
     let unknown: Vec<&str> = entries()
         .iter()
+        .filter(|entry| !entry.extension)
         .map(|entry| entry.name)
         .filter(|name| {
             let keyword = keyword_of(name);
@@ -135,8 +146,22 @@ fn each_entry_has_a_form_and_each_form_starts_with_the_name() {
     for entry in entries() {
         assert!(!entry.forms.is_empty(), "{} has no form", entry.name);
         for form in entry.forms {
+            // The user types EACH after FOR or NEXT, and IN after
+            // FOR EACH v (issue #234)
+            let syntax = match entry.name {
+                "EACH" => form
+                    .syntax
+                    .strip_prefix("FOR ")
+                    .or_else(|| form.syntax.strip_prefix("NEXT "))
+                    .unwrap_or(form.syntax),
+                "IN" => form
+                    .syntax
+                    .strip_prefix("FOR EACH v ")
+                    .unwrap_or(form.syntax),
+                _ => form.syntax,
+            };
             assert!(
-                form.syntax.starts_with(entry.name),
+                syntax.starts_with(entry.name),
                 "{}: {}",
                 entry.name,
                 form.syntax
@@ -174,8 +199,13 @@ fn a_form_with_2_or_more_arguments_has_a_comma_for_each_one_after_the_first() {
 
 #[test]
 fn each_entry_of_this_issue_is_not_an_extension() {
+    let tokens = token_names();
+
     for entry in entries() {
-        assert!(!entry.extension, "{}", entry.name);
+        let keyword = keyword_of(entry.name);
+        if tokens.contains(keyword) || POSITION_KEYWORDS.contains(&keyword) {
+            assert!(!entry.extension, "{}", entry.name);
+        }
     }
 }
 
@@ -210,6 +240,9 @@ fn the_kinds_follow_the_plan() {
     assert_eq!(kind("RUN"), Some(Kind::Command));
     assert_eq!(kind("PI"), Some(Kind::Value));
     assert_eq!(kind("TIME"), Some(Kind::Value));
+    assert_eq!(kind("TOP"), Some(Kind::Value));
+    assert!(!find("TOP").is_some_and(|entry| entry.extension));
+    assert_eq!(find("TIME$"), None);
     assert_eq!(kind("MOD"), Some(Kind::Operator));
     assert_eq!(kind("MID$"), Some(Kind::Function));
     assert_eq!(kind("CIRCLE"), Some(Kind::Statement));

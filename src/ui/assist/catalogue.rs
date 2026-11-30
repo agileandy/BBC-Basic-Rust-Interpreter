@@ -40,7 +40,9 @@ pub struct Entry {
     /// The text that the user types, such as `PRINT`, `MID$` or `BGET#`
     pub name: &'static str,
     pub kind: Kind,
-    /// One or more syntax forms. Each one starts with `name`.
+    /// One or more syntax forms. Each one starts with `name`, except the
+    /// forms of `EACH`, which start with `FOR EACH` and `NEXT EACH`, and the
+    /// form of `IN`, which is the form of `FOR EACH`.
     pub forms: &'static [Form],
     /// One line of 1 to 60 characters
     pub summary: &'static str,
@@ -82,6 +84,19 @@ const fn entry(
         forms,
         summary,
         extension: false,
+    }
+}
+
+/// An entry of an extension: a keyword that is not BBC BASIC (issue #234)
+const fn ext(
+    name: &'static str,
+    kind: Kind,
+    forms: &'static [Form],
+    summary: &'static str,
+) -> Entry {
+    Entry {
+        extension: true,
+        ..entry(name, kind, forms, summary)
     }
 }
 
@@ -294,6 +309,15 @@ static ENTRIES: &[Entry] = &[
         &[form("DRAW x, y", &["x", "y"])],
         "Draw a line to a point",
     ),
+    ext(
+        "EACH",
+        Statement,
+        &[
+            form("FOR EACH v IN collection", &[]),
+            form("NEXT EACH", &[]),
+        ],
+        "Loop on each element of a list or each key of a map",
+    ),
     entry(
         "ELLIPSE",
         Statement,
@@ -459,6 +483,12 @@ static ENTRIES: &[Entry] = &[
         ],
         "Run statements only if a condition is TRUE",
     ),
+    ext(
+        "IN",
+        Statement,
+        &[form("FOR EACH v IN collection", &[])],
+        "The list or the map of a FOR EACH loop",
+    ),
     entry(
         "INKEY",
         Function,
@@ -513,6 +543,87 @@ static ENTRIES: &[Entry] = &[
         &[form("INT number", &["number"])],
         "The largest whole number not above a number",
     ),
+    ext(
+        "JSONADD$",
+        Function,
+        &[form(
+            "JSONADD$(json$, path$, value)",
+            &["json$", "path$", "value"],
+        )],
+        "A copy of the JSON with a value added to an array",
+    ),
+    ext(
+        "JSONDEL$",
+        Function,
+        &[form("JSONDEL$(json$, path$)", &["json$", "path$"])],
+        "A copy of the JSON with the value at a path removed",
+    ),
+    ext(
+        "JSONGET",
+        Function,
+        &[form("JSONGET(json$, path$)", &["json$", "path$"])],
+        "The number at a path of a JSON text",
+    ),
+    ext(
+        "JSONGET$",
+        Function,
+        &[form("JSONGET$(json$, path$)", &["json$", "path$"])],
+        "The string at a path of a JSON text",
+    ),
+    ext(
+        "JSONKEY$",
+        Function,
+        &[form("JSONKEY$(json$, path$, n)", &["json$", "path$", "n"])],
+        "Key n, from 0, of the object at a path",
+    ),
+    ext(
+        "JSONLEN",
+        Function,
+        &[form("JSONLEN(json$, path$)", &["json$", "path$"])],
+        "The length of the array, object or string at a path",
+    ),
+    ext(
+        "JSONSET$",
+        Function,
+        &[form(
+            "JSONSET$(json$, path$, value)",
+            &["json$", "path$", "value"],
+        )],
+        "A copy of the JSON with a value at a path",
+    ),
+    ext(
+        "JSONSETJSON$",
+        Function,
+        &[form(
+            "JSONSETJSON$(json$, path$, fragment$)",
+            &["json$", "path$", "fragment$"],
+        )],
+        "A copy of the JSON with a JSON fragment at a path",
+    ),
+    ext(
+        "JSONTOLIST",
+        Function,
+        &[form("JSONTOLIST(json$)", &["json$"])],
+        "Make a new list from a JSON array",
+    ),
+    ext(
+        "JSONTOMAP",
+        Function,
+        &[form("JSONTOMAP(json$)", &["json$"])],
+        "Make a new map from a JSON object",
+    ),
+    ext(
+        "JSONTYPE$",
+        Function,
+        &[form("JSONTYPE$(json$, path$)", &["json$", "path$"])],
+        "The type name of the value at a path, or missing",
+    ),
+    ext(
+        "JSONVALID",
+        Function,
+        &[form("JSONVALID(json$)", &["json$"])],
+        "TRUE if the text is correct JSON",
+    ),
     entry(
         "LEFT$",
         Function,
@@ -537,6 +648,84 @@ static ENTRIES: &[Entry] = &[
         &[form("LIST [first] [, last]", &["first", "last"])],
         "Show the program lines",
     ),
+    ext(
+        "LISTADD",
+        Statement,
+        &[form("LISTADD list, value", &["list", "value"])],
+        "Add a value at the end of a list",
+    ),
+    ext(
+        "LISTADDCOL",
+        Statement,
+        &[form("LISTADDCOL list, handle", &["list", "handle"])],
+        "Add a list or a map at the end of a list",
+    ),
+    ext(
+        "LISTCLEAR",
+        Statement,
+        &[form("LISTCLEAR list", &["list"])],
+        "Remove all the values of a list",
+    ),
+    ext(
+        "LISTDIR$",
+        Function,
+        &[form("LISTDIR$(path$)", &["path$"])],
+        "The names in a directory, one on each line",
+    ),
+    ext(
+        "LISTGET",
+        Function,
+        &[form("LISTGET(list, index)", &["list", "index"])],
+        "The number at an index of a list, from 0",
+    ),
+    ext(
+        "LISTGET$",
+        Function,
+        &[form("LISTGET$(list, index)", &["list", "index"])],
+        "The string at an index of a list, from 0",
+    ),
+    ext(
+        "LISTINSERT",
+        Statement,
+        &[form(
+            "LISTINSERT list, index, value",
+            &["list", "index", "value"],
+        )],
+        "Put a value into a list before an index",
+    ),
+    ext(
+        "LISTISSTR",
+        Function,
+        &[form("LISTISSTR(list, index)", &["list", "index"])],
+        "TRUE if the value at an index of a list is a string",
+    ),
+    ext(
+        "LISTKIND$",
+        Function,
+        &[form("LISTKIND$(list, index)", &["list", "index"])],
+        "The kind of the value at an index of a list",
+    ),
+    ext(
+        "LISTLEN",
+        Function,
+        &[form("LISTLEN(list)", &["list"])],
+        "The number of values in a list",
+    ),
+    ext(
+        "LISTREMOVE",
+        Statement,
+        &[form("LISTREMOVE list, index", &["list", "index"])],
+        "Remove the value at an index of a list",
+    ),
+    ext(
+        "LISTSET",
+        Statement,
+        &[form(
+            "LISTSET list, index, value",
+            &["list", "index", "value"],
+        )],
+        "Change the value at an index of a list",
+    ),
     entry(
         "LN",
         Function,
@@ -548,6 +737,12 @@ static ENTRIES: &[Entry] = &[
         Command,
         &[form("LOAD file$", &["file$"])],
         "Load a program from a file",
+    ),
+    ext(
+        "LOADJSON$",
+        Function,
+        &[form("LOADJSON$(file$)", &["file$"])],
+        "Read a JSON file as compact JSON text",
     ),
     entry(
         "LOCAL",
@@ -570,11 +765,158 @@ static ENTRIES: &[Entry] = &[
         &[form("LOMEM", &[])],
         "The address where the variables start",
     ),
+    ext(
+        "LOWER$",
+        Function,
+        &[form("LOWER$(string$)", &["string$"])],
+        "A string in lower case",
+    ),
     entry(
         "LVAR",
         Command,
         &[form("LVAR", &[])],
         "Show the variables and their values",
+    ),
+    ext(
+        "MAPCLEAR",
+        Statement,
+        &[form("MAPCLEAR map", &["map"])],
+        "Remove all the keys of a map",
+    ),
+    ext(
+        "MAPGET",
+        Function,
+        &[form("MAPGET(map, key$)", &["map", "key$"])],
+        "The number for a key of a map",
+    ),
+    ext(
+        "MAPGET$",
+        Function,
+        &[form("MAPGET$(map, key$)", &["map", "key$"])],
+        "The string for a key of a map",
+    ),
+    ext(
+        "MAPHAS",
+        Function,
+        &[form("MAPHAS(map, key$)", &["map", "key$"])],
+        "TRUE if a map has a key",
+    ),
+    ext(
+        "MAPISSTR",
+        Function,
+        &[form("MAPISSTR(map, key$)", &["map", "key$"])],
+        "TRUE if the value for a key of a map is a string",
+    ),
+    ext(
+        "MAPKEY$",
+        Function,
+        &[form("MAPKEY$(map, n)", &["map", "n"])],
+        "Key n, from 0, of a map in the order of the puts",
+    ),
+    ext(
+        "MAPKIND$",
+        Function,
+        &[form("MAPKIND$(map, key$)", &["map", "key$"])],
+        "The kind of the value for a key of a map",
+    ),
+    ext(
+        "MAPLEN",
+        Function,
+        &[form("MAPLEN(map)", &["map"])],
+        "The number of keys in a map",
+    ),
+    ext(
+        "MAPPUT",
+        Statement,
+        &[form("MAPPUT map, key$, value", &["map", "key$", "value"])],
+        "Give a value to a key of a map",
+    ),
+    ext(
+        "MAPPUTCOL",
+        Statement,
+        &[form(
+            "MAPPUTCOL map, key$, handle",
+            &["map", "key$", "handle"],
+        )],
+        "Give a list or a map to a key of a map",
+    ),
+    ext(
+        "MAPREMOVE",
+        Statement,
+        &[form("MAPREMOVE map, key$", &["map", "key$"])],
+        "Remove a key and its value from a map",
+    ),
+    ext(
+        "MATDET",
+        Function,
+        &[form("MATDET(a())", &["a()"])],
+        "The determinant of a square matrix",
+    ),
+    ext(
+        "MATDOT",
+        Function,
+        &[form("MATDOT(a(), b())", &["a()", "b()"])],
+        "The dot product of two arrays",
+    ),
+    ext(
+        "MATINVERSE",
+        Statement,
+        &[form("MATINVERSE dest(), src()", &["dest()", "src()"])],
+        "Put the inverse of a square matrix in an array",
+    ),
+    ext(
+        "MATMAX",
+        Function,
+        &[form("MATMAX(a())", &["a()"])],
+        "The largest element of an array",
+    ),
+    ext(
+        "MATMEAN",
+        Function,
+        &[form("MATMEAN(a())", &["a()"])],
+        "The mean of the elements of an array",
+    ),
+    ext(
+        "MATMIN",
+        Function,
+        &[form("MATMIN(a())", &["a()"])],
+        "The smallest element of an array",
+    ),
+    ext(
+        "MATRELU",
+        Statement,
+        &[form("MATRELU dest(), src()", &["dest()", "src()"])],
+        "Put the ReLU of each element in an array",
+    ),
+    ext(
+        "MATSIGMOID",
+        Statement,
+        &[form("MATSIGMOID dest(), src()", &["dest()", "src()"])],
+        "Put the sigmoid of each element in an array",
+    ),
+    ext(
+        "MATSOFTMAX",
+        Statement,
+        &[form("MATSOFTMAX dest(), src()", &["dest()", "src()"])],
+        "Put the softmax of the elements in an array",
+    ),
+    ext(
+        "MATSTDEV",
+        Function,
+        &[form("MATSTDEV(a())", &["a()"])],
+        "The population standard deviation of an array",
+    ),
+    ext(
+        "MATTANH",
+        Statement,
+        &[form("MATTANH dest(), src()", &["dest()", "src()"])],
+        "Put the tanh of each element in an array",
+    ),
+    ext(
+        "MATTRANSPOSE",
+        Statement,
+        &[form("MATTRANSPOSE dest(), src()", &["dest()", "src()"])],
+        "Put the transpose of a matrix in an array",
     ),
     entry(
         "MID$",
@@ -584,6 +926,12 @@ static ENTRIES: &[Entry] = &[
             &["string$", "start", "length"],
         )],
         "Characters from the middle of a string",
+    ),
+    ext(
+        "MKDIR",
+        Statement,
+        &[form("MKDIR path$", &["path$"])],
+        "Make one directory",
     ),
     entry(
         "MOD",
@@ -609,6 +957,18 @@ static ENTRIES: &[Entry] = &[
         &[form("NEW", &[])],
         "Remove the program and its variables",
     ),
+    ext(
+        "NEWLIST",
+        Value,
+        &[form("NEWLIST", &[])],
+        "Make a new empty list and give its handle",
+    ),
+    ext(
+        "NEWMAP",
+        Value,
+        &[form("NEWMAP", &[])],
+        "Make a new empty map and give its handle",
+    ),
     entry(
         "NEXT",
         Statement,
@@ -620,6 +980,12 @@ static ENTRIES: &[Entry] = &[
         Operator,
         &[form("NOT value", &["value"])],
         "Logical and bitwise inverse of a value",
+    ),
+    ext(
+        "NOTE",
+        Function,
+        &[form("NOTE(name$)", &["name$"])],
+        "The SOUND pitch of a note name such as C4 or F#3",
     ),
     entry(
         "OF",
@@ -746,6 +1112,12 @@ static ENTRIES: &[Entry] = &[
         ],
         "Read or change the byte position in an open file",
     ),
+    ext(
+        "PYTHON$",
+        Function,
+        &[form("PYTHON$(script$, input$)", &["script$", "input$"])],
+        "Run a Python script (needs --allow-shell)",
+    ),
     entry(
         "QUIT",
         Statement,
@@ -819,6 +1191,12 @@ static ENTRIES: &[Entry] = &[
         &[form("RIGHT$(string$, count)", &["string$", "count"])],
         "The last characters of a string",
     ),
+    ext(
+        "RMDIR",
+        Statement,
+        &[form("RMDIR path$", &["path$"])],
+        "Remove one empty directory",
+    ),
     entry(
         "RND",
         Function,
@@ -837,11 +1215,41 @@ static ENTRIES: &[Entry] = &[
         &[form("SAVE file$", &["file$"])],
         "Save the program to a file",
     ),
+    ext(
+        "SAVEJSON",
+        Statement,
+        &[form("SAVEJSON file$, json$", &["file$", "json$"])],
+        "Write JSON text to a file with indentation",
+    ),
     entry(
         "SGN",
         Function,
         &[form("SGN number", &["number"])],
         "-1, 0 or 1 for a negative, zero or positive number",
+    ),
+    ext(
+        "SHELL",
+        Statement,
+        &[form("SHELL command$", &["command$"])],
+        "Run a host command and show its output (needs --allow-shell)",
+    ),
+    ext(
+        "SHELL$",
+        Function,
+        &[form("SHELL$(command$)", &["command$"])],
+        "Run a host command and give its output (needs --allow-shell)",
+    ),
+    ext(
+        "SHELLERROR$",
+        Value,
+        &[form("SHELLERROR$", &[])],
+        "Error output of the last host command (needs --allow-shell)",
+    ),
+    ext(
+        "SHELLSTATUS",
+        Value,
+        &[form("SHELLSTATUS", &[])],
+        "Exit status of the last host command (needs --allow-shell)",
     ),
     entry(
         "SIN",
@@ -954,6 +1362,18 @@ static ENTRIES: &[Entry] = &[
         &[form("TO limit", &[])],
         "The last value of a FOR loop",
     ),
+    ext(
+        "TOJSON$",
+        Function,
+        &[form("TOJSON$(handle)", &["handle"])],
+        "A list or a map as JSON text",
+    ),
+    entry(
+        "TOP",
+        Value,
+        &[form("TOP", &[])],
+        "The address of the end of the program",
+    ),
     entry(
         "TRACE",
         Statement,
@@ -970,6 +1390,12 @@ static ENTRIES: &[Entry] = &[
         Statement,
         &[form("UNTIL condition", &["condition"])],
         "End a REPEAT loop when a condition is TRUE",
+    ),
+    ext(
+        "UPPER$",
+        Function,
+        &[form("UPPER$(string$)", &["string$"])],
+        "A string in upper case",
     ),
     entry(
         "VAL",
