@@ -6,6 +6,7 @@
 //! part of the line text.
 
 use super::assist::complete::{self, Suggestions};
+use super::assist::signature::{self, Signature};
 use super::{theme, Context, Document, LineCache, LineMark, Outcome};
 use crate::program::ProgramStore;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -44,6 +45,9 @@ pub struct EditorPane {
     size: usize,
     /// The list of suggestions, while it shows (issue #236)
     suggestions: Option<Suggestions>,
+    /// True after Escape hides the syntax line, until the text changes
+    /// (issue #237)
+    signature_hidden: bool,
 }
 
 impl EditorPane {
@@ -80,8 +84,10 @@ impl EditorPane {
         )
     }
 
-    /// Make the program and the marks again from the text.
+    /// Make the program and the marks again from the text. Each change of
+    /// the text comes here, so a hidden syntax line shows again.
     fn check(&mut self, document: &Document) -> ProgramStore {
+        self.signature_hidden = false;
         let (program, marks) = document.to_program_cached(&mut self.cache);
         self.marks = marks;
         self.size = program.size_in_bytes();
@@ -152,6 +158,8 @@ impl EditorPane {
                 self.delete(doc);
                 self.check(doc);
             }
+            // Escape closes an open list first, in `suggestion_key`
+            KeyCode::Esc if self.signature(doc).is_some() => self.signature_hidden = true,
             KeyCode::Char('n' | 'N') if ctrl => self.renumber(ctx),
             KeyCode::Char(c) if !ctrl && !alt => {
                 self.insert(doc, &typed_text(c));
@@ -200,6 +208,15 @@ impl EditorPane {
     /// shows for the word.
     fn suggest(&mut self, doc: &Document, min_len: usize) {
         self.suggestions = Suggestions::open(&doc.lines()[self.row], self.col, min_len);
+    }
+
+    /// The syntax line for the cursor, or `None` if it is hidden or no line
+    /// shows. It is made again at each use, so that it follows the cursor.
+    fn signature(&self, doc: &Document) -> Option<Signature> {
+        if self.signature_hidden {
+            return None;
+        }
+        signature::help(&doc.lines()[self.row], self.col)
     }
 
     /// Replace the word in progress with the selected name, and close the
@@ -375,9 +392,13 @@ impl EditorPane {
         }
         let cursor_x = (cursor_x as u16).min(area.width.saturating_sub(1));
         let cursor_y = area.y + (self.row - top) as u16;
-        if let Some(list) = &self.suggestions {
+        let list_area = self.suggestions.as_ref().map(|list| {
             let word_x = cursor_x.saturating_sub((self.col - list.word_start()) as u16);
-            list.draw(frame, area, area.x + word_x, cursor_y);
+            list.draw(frame, area, area.x + word_x, cursor_y)
+        });
+        if let Some(found) = self.signature(&ctx.document) {
+            let keyword_x = cursor_x.saturating_sub(self.col.saturating_sub(found.start) as u16);
+            found.draw(frame, area, area.x + keyword_x, cursor_y, list_area);
         }
         frame.set_cursor_position((area.x + cursor_x, cursor_y));
     }

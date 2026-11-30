@@ -115,8 +115,9 @@ impl Suggestions {
 
     /// Draw the list in `area`, below the screen row `cursor_y`, or above it
     /// if the area has no space below. The list starts at the column
-    /// `word_x` if it fits, and it is clipped to the area.
-    pub fn draw(&self, frame: &mut Frame, area: Rect, word_x: u16, cursor_y: u16) {
+    /// `word_x` if it fits, and it is clipped to the area. Return the area of
+    /// the list, so that the syntax line can go next to it (issue #237).
+    pub fn draw(&self, frame: &mut Frame, area: Rect, word_x: u16, cursor_y: u16) -> Rect {
         let shown = &self.items[self.top..self.items.len().min(self.top + ROWS)];
         let name_width = shown
             .iter()
@@ -172,6 +173,7 @@ impl Suggestions {
         let rect = Rect::new(x, y, width, height).intersection(area);
         frame.render_widget(Clear, rect);
         frame.render_widget(Paragraph::new(lines).style(plain), rect);
+        rect
     }
 }
 
