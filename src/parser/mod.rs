@@ -5,7 +5,7 @@
 
 use crate::error::BBCBasicError;
 use crate::error::Result;
-use crate::tokenizer::{create_reverse_keyword_maps, detokenize, Token, TokenizedLine};
+use crate::tokenizer::{detokenize, reverse_keyword_maps, Token, TokenizedLine};
 
 mod structures;
 pub use structures::{MemberDecl, MemberPath};
@@ -4214,7 +4214,7 @@ fn parse_operand_level(tokens: &[Token], pos: &mut usize) -> Result<Expression> 
 
         // Keywords (functions and constants)
         Token::Keyword(byte) => {
-            let (main_reverse, _) = create_reverse_keyword_maps();
+            let (main_reverse, _) = reverse_keyword_maps();
             let keyword = main_reverse
                 .get(byte)
                 .cloned()

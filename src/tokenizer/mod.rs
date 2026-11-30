@@ -737,7 +737,7 @@ fn tokenize_text(source_line: &str, line_numbers: bool, rom_rule: bool) -> Resul
 
 /// Convert tokens back to BBC BASIC source
 pub fn detokenize(tokenized_line: &TokenizedLine) -> Result<String> {
-    let (main_reverse, extended_reverse) = create_reverse_keyword_maps();
+    let (main_reverse, extended_reverse) = reverse_keyword_maps();
     let mut result = String::new();
 
     // Add line number if present
@@ -1493,6 +1493,16 @@ pub fn create_keyword_maps() -> (HashMap<String, u8>, HashMap<String, (u8, u8)>)
     }
 
     (main_keywords, extended_keywords)
+}
+
+/// The main and extended reverse keyword lookup tables
+type ReverseKeywordMaps = (HashMap<u8, String>, HashMap<(u8, u8), String>);
+
+/// The reverse lookup tables of `create_reverse_keyword_maps`, built at the
+/// first call only
+pub(crate) fn reverse_keyword_maps() -> &'static ReverseKeywordMaps {
+    static MAPS: OnceLock<ReverseKeywordMaps> = OnceLock::new();
+    MAPS.get_or_init(create_reverse_keyword_maps)
 }
 
 /// Create reverse lookup tables for detokenization
