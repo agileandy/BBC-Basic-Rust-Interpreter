@@ -47,11 +47,18 @@ cargo run --release
 
 ### Terminal IDE
 
-`--ide` starts a full-screen IDE in the terminal, with 3 modes on a tab bar. Tab goes to the next mode and Shift-Tab goes back. Tab never puts text in the program.
+`--ide` starts a full-screen IDE in the terminal, with 3 modes on a tab bar. Tab goes to the next mode and Shift-Tab goes back, except when the list of suggestions shows. Tab never puts a tab character in the program.
 
 - **EDIT**: the program text with its line numbers. A line with a fault gets a mark with the error message. Ctrl-N renumbers the program.
 - **RUN**: Ctrl-R runs the program from each mode. The pane shows the text screen of the mode, with the BBC colours and `PRINT TAB(x, y)`, and the graphics with 2 pixels in each character cell. `INPUT` and `GET` take their keys in the pane, and Escape stops the program. After a run, the pane has a `>` prompt for typed commands. Enter on an empty prompt after an error goes to the line of the error in EDIT.
 - **FILES**: Ctrl-O shows the directory. Enter opens a file, `s` saves under a new name, `n` makes a new program and `d` deletes a file. Ctrl-S saves from each mode.
+
+The code helper of EDIT:
+
+- **Suggestions**: when a word has 2 characters, a list of matching keywords, procedures, functions and variables of the program shows below the cursor. Ctrl-Space opens the list at once. Up and Down select, Tab puts the selected name in the text, and Escape closes the list. Enter puts the name in the text only after Up or Down. Else Enter gives a new line. A keyword goes in upper case, and a function gets its `(`.
+- **Syntax line**: when the cursor is in the values of a statement or a function, its form shows above the cursor, with the current value highlighted. A comma moves the highlight. This also works for a `PROC` or `FN` of the program, with the names of its DEF. Escape hides the line until the next change of the text.
+- The list has the keywords that the interpreter runs, and the extensions with the tag `ext`. The syntax forms follow the BBC BASIC Reference Manual (riscos.com). The descriptions are our own text.
+- There are no suggestions in a string, a `REM`, a `DATA` line or a star command.
 
 F1 shows each key. Ctrl-Q quits, with a question if the program has changes that are not saved. The IDE needs a terminal of 60 by 16 or larger.
 
