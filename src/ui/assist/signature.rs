@@ -168,6 +168,10 @@ pub fn help_with_names(line: &str, col: usize, names: &ProgramNames) -> Option<H
         return Some(Help::Keyword(found));
     }
     let call = context(line, col).call?;
+    // The DEF line of the name shows no line (issue #245)
+    if follows_def(line, call.start) {
+        return None;
+    }
     let def = names
         .def(&call.keyword)
         .filter(|def| !def.args.is_empty())?;
@@ -190,6 +194,18 @@ pub fn help_with_names(line: &str, col: usize, names: &ProgramNames) -> Option<H
         current,
         summary,
     }))
+}
+
+/// True if the word `DEF` is directly before the character index `start` of
+/// `line`, with only spaces between them. A line number can come directly
+/// before `DEF`.
+fn follows_def(line: &str, start: usize) -> bool {
+    let before: String = line.chars().take(start).collect();
+    before
+        .trim_end_matches(' ')
+        .strip_suffix("DEF")
+        .map(|rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()))
+        .is_some_and(|rest| rest.chars().next_back().is_none_or(|c| !is_name_char(c)))
 }
 
 impl Help {
