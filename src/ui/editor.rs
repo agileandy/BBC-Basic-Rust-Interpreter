@@ -6,7 +6,8 @@
 //! part of the line text.
 
 use super::assist::complete::{self, Suggestions};
-use super::assist::signature::{self, Signature};
+use super::assist::program_names::{self, ProgramNames};
+use super::assist::signature::{self, Help};
 use super::{theme, Context, Document, LineCache, LineMark, Outcome};
 use crate::program::ProgramStore;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -48,6 +49,8 @@ pub struct EditorPane {
     /// True after Escape hides the syntax line, until the text changes
     /// (issue #237)
     signature_hidden: bool,
+    /// The names of the program at the last check (issue #238)
+    names: ProgramNames,
 }
 
 impl EditorPane {
@@ -90,6 +93,7 @@ impl EditorPane {
         self.signature_hidden = false;
         let (program, marks) = document.to_program_cached(&mut self.cache);
         self.marks = marks;
+        self.names = program_names::scan(document.lines());
         self.size = program.size_in_bytes();
         program
     }
@@ -207,16 +211,17 @@ impl EditorPane {
     /// Open the list for the word at the cursor, or close it if no list
     /// shows for the word.
     fn suggest(&mut self, doc: &Document, min_len: usize) {
-        self.suggestions = Suggestions::open(&doc.lines()[self.row], self.col, min_len);
+        let line = &doc.lines()[self.row];
+        self.suggestions = Suggestions::open_with_names(line, self.col, min_len, &self.names);
     }
 
     /// The syntax line for the cursor, or `None` if it is hidden or no line
     /// shows. It is made again at each use, so that it follows the cursor.
-    fn signature(&self, doc: &Document) -> Option<Signature> {
+    fn signature(&self, doc: &Document) -> Option<Help> {
         if self.signature_hidden {
             return None;
         }
-        signature::help(&doc.lines()[self.row], self.col)
+        signature::help_with_names(&doc.lines()[self.row], self.col, &self.names)
     }
 
     /// Replace the word in progress with the selected name, and close the
@@ -397,7 +402,7 @@ impl EditorPane {
             list.draw(frame, area, area.x + word_x, cursor_y)
         });
         if let Some(found) = self.signature(&ctx.document) {
-            let keyword_x = cursor_x.saturating_sub(self.col.saturating_sub(found.start) as u16);
+            let keyword_x = cursor_x.saturating_sub(self.col.saturating_sub(found.start()) as u16);
             found.draw(frame, area, area.x + keyword_x, cursor_y, list_area);
         }
         frame.set_cursor_position((area.x + cursor_x, cursor_y));

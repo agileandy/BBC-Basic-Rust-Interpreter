@@ -1,9 +1,11 @@
 //! The list of suggestions of the code helper (issue #236): the keywords
-//! that start with the word in progress, the selection, and the drawing of
-//! the list below or above the cursor.
+//! and the names of the program (issue #238) that start with the word in
+//! progress, the selection, and the drawing of the list below or above the
+//! cursor.
 
 use super::catalogue::{self, Entry, Kind};
 use super::context::{context, Position};
+use super::program_names::{Def, ProgramNames};
 use crate::ui::theme;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -22,10 +24,77 @@ pub const OPEN: usize = 1;
 /// The word length for Ctrl-Space: the list opens with no word.
 pub const ANY: usize = 0;
 
+/// One row of the list: a keyword of the catalogue, or a name of the
+/// program (issue #238).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    Keyword(&'static Entry),
+    Proc(Def),
+    Fn(Def),
+    Var(String),
+}
+
+impl Item {
+    pub fn name(&self) -> &str {
+        match self {
+            Item::Keyword(entry) => entry.name,
+            Item::Proc(def) | Item::Fn(def) => &def.name,
+            Item::Var(name) => name,
+        }
+    }
+
+    /// The short tag of the kind of the item.
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Item::Keyword(entry) => tag(entry),
+            Item::Proc(_) => "proc",
+            Item::Fn(_) => "fn",
+            Item::Var(_) => "var",
+        }
+    }
+
+    /// The text of the line below the rows for the selected item.
+    fn detail(&self) -> String {
+        match self {
+            Item::Keyword(entry) => format!(
+                "{}  {}",
+                entry.forms.first().map_or(entry.name, |form| form.syntax),
+                entry.summary
+            ),
+            Item::Proc(def) | Item::Fn(def) => def.syntax(),
+            Item::Var(_) => "variable".to_string(),
+        }
+    }
+
+    /// The text that replaces the word in progress: the name, and `(` for a
+    /// function whose first form has `(` directly after the name, or for a
+    /// procedure or a function of the program with arguments. The name of
+    /// an array already has its `(`.
+    fn replacement(&self) -> String {
+        match self {
+            Item::Keyword(entry) => {
+                let bracket = entry.kind == Kind::Function
+                    && entry
+                        .forms
+                        .first()
+                        .and_then(|form| form.syntax.strip_prefix(entry.name))
+                        .is_some_and(|rest| rest.starts_with('('));
+                if bracket {
+                    format!("{}(", entry.name)
+                } else {
+                    entry.name.to_string()
+                }
+            }
+            Item::Proc(def) | Item::Fn(def) if !def.args.is_empty() => format!("{}(", def.name),
+            item => item.name().to_string(),
+        }
+    }
+}
+
 /// The list of suggestions while it shows.
 #[derive(Debug, Clone)]
 pub struct Suggestions {
-    items: Vec<&'static Entry>,
+    items: Vec<Item>,
     selected: usize,
     /// The index of the first item on the screen
     top: usize,
@@ -40,13 +109,27 @@ impl Suggestions {
     /// `None` if no list shows. The word in progress must have `min_len`
     /// characters or more. Only `ANY` permits no word.
     pub fn open(line: &str, col: usize, min_len: usize) -> Option<Suggestions> {
+        Self::open_with_names(line, col, min_len, &ProgramNames::default())
+    }
+
+    /// The list as `open` gives it, with the matching names of the program
+    /// also (issue #238). At a statement start the keywords come first, then
+    /// the variables. In an expression the variables and the functions of
+    /// the program come first, then the keywords. After `PROC` or `FN` the
+    /// list shows only the procedures or the functions.
+    pub fn open_with_names(
+        line: &str,
+        col: usize,
+        min_len: usize,
+        names: &ProgramNames,
+    ) -> Option<Suggestions> {
         let found = context(line, col);
-        if !matches!(
-            found.position,
-            Position::StatementStart | Position::Expression
-        ) {
-            return None;
-        }
+        let position = found.position;
+        let keywords = match position {
+            Position::StatementStart | Position::Expression => true,
+            Position::ProcName | Position::FnName => false,
+            _ => return None,
+        };
         let (word, word_start) = match found.word {
             Some(word) => (word.text, word.start),
             None if min_len == ANY => (String::new(), col.min(line.chars().count())),
@@ -55,24 +138,40 @@ impl Suggestions {
         if word.chars().count() < min_len {
             return None;
         }
-        // A word that is equal to the first name is complete: Tab and Enter
-        // keep their usual work after it
-        let items = matches(&word, found.position);
-        match items.first() {
-            None => None,
-            Some(first) if first.name.eq_ignore_ascii_case(&word) => None,
-            Some(_) => Some(Suggestions {
-                items,
-                selected: 0,
-                top: 0,
-                moved: false,
-                word_start,
-            }),
+        let keywords = if keywords {
+            matches(&word, position)
+        } else {
+            Vec::new()
+        };
+        // A word that is equal to the first keyword is complete: Tab and
+        // Enter keep their usual work after it
+        if keywords
+            .first()
+            .is_some_and(|first| first.name.eq_ignore_ascii_case(&word))
+        {
+            return None;
         }
+        let own = program_matches(&word, position, names);
+        let keywords = keywords.into_iter().map(Item::Keyword);
+        let items: Vec<Item> = if position == Position::StatementStart {
+            keywords.chain(own).collect()
+        } else {
+            own.into_iter().chain(keywords).collect()
+        };
+        if items.is_empty() {
+            return None;
+        }
+        Some(Suggestions {
+            items,
+            selected: 0,
+            top: 0,
+            moved: false,
+            word_start,
+        })
     }
 
-    pub fn selected(&self) -> &'static Entry {
-        self.items[self.selected]
+    pub fn selected(&self) -> &Item {
+        &self.items[self.selected]
     }
 
     /// True if the user moved the selection.
@@ -96,21 +195,9 @@ impl Suggestions {
         }
     }
 
-    /// The text that replaces the word in progress: the name, and `(` for a
-    /// function whose first form has `(` directly after the name.
+    /// The text that replaces the word in progress for the selected item.
     pub fn replacement(&self) -> String {
-        let entry = self.selected();
-        let bracket = entry.kind == Kind::Function
-            && entry
-                .forms
-                .first()
-                .and_then(|form| form.syntax.strip_prefix(entry.name))
-                .is_some_and(|rest| rest.starts_with('('));
-        if bracket {
-            format!("{}(", entry.name)
-        } else {
-            entry.name.to_string()
-        }
+        self.selected().replacement()
     }
 
     /// Draw the list in `area`, below the screen row `cursor_y`, or above it
@@ -121,15 +208,10 @@ impl Suggestions {
         let shown = &self.items[self.top..self.items.len().min(self.top + ROWS)];
         let name_width = shown
             .iter()
-            .map(|entry| entry.name.chars().count())
+            .map(|item| item.name().chars().count())
             .max()
             .unwrap_or(0);
-        let entry = self.selected();
-        let detail = format!(
-            "{}  {}",
-            entry.forms.first().map_or(entry.name, |form| form.syntax),
-            entry.summary
-        );
+        let detail = self.selected().detail();
         let row_width = name_width + 1 + 4;
         let width = row_width
             .max(detail.chars().count())
@@ -139,11 +221,11 @@ impl Suggestions {
         let mut lines: Vec<Line> = shown
             .iter()
             .enumerate()
-            .map(|(offset, entry)| {
-                let name = format!("{:<name_width$} ", entry.name);
+            .map(|(offset, item)| {
+                let name = format!("{:<name_width$} ", item.name());
                 let tag = format!(
                     "{:<w$}",
-                    tag(entry),
+                    item.tag(),
                     w = width.saturating_sub(name_width + 1)
                 );
                 if self.top + offset == self.selected {
@@ -206,6 +288,42 @@ pub fn matches(word: &str, position: Position) -> Vec<&'static Entry> {
     };
     items.sort_by_key(|entry| (!first(entry), entry.name));
     items
+}
+
+/// The names of the program that start with `word`, with no attention to
+/// case, for the position `position`. A name that is equal to the word, with
+/// attention to case, is left out, so that a new variable does not suggest
+/// itself (issue #238).
+pub fn program_matches(word: &str, position: Position, names: &ProgramNames) -> Vec<Item> {
+    let fits = |name: &str| name != word && starts_with_ignore_case(name, word);
+    let defs = |defs: &[Def], make: fn(Def) -> Item| -> Vec<Item> {
+        defs.iter()
+            .filter(|def| fits(&def.name))
+            .cloned()
+            .map(make)
+            .collect()
+    };
+    let vars = || -> Vec<Item> {
+        names
+            .vars
+            .iter()
+            .filter(|name| fits(name))
+            .cloned()
+            .map(Item::Var)
+            .collect()
+    };
+    match position {
+        Position::ProcName => defs(&names.procs, Item::Proc),
+        Position::FnName => defs(&names.fns, Item::Fn),
+        Position::StatementStart => vars(),
+        Position::Expression => {
+            let mut items = vars();
+            items.extend(defs(&names.fns, Item::Fn));
+            items.sort_by(|a, b| a.name().cmp(b.name()));
+            items
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn starts_with_ignore_case(name: &str, word: &str) -> bool {

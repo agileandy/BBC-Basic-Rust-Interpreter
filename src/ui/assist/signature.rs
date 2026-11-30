@@ -1,9 +1,11 @@
 //! The syntax line of the code helper (issue #237): the forms of the call at
 //! the cursor, with the current argument highlighted, and the drawing of the
-//! lines above or below the cursor.
+//! lines above or below the cursor. A `PROC` or `FN` call of the program
+//! shows the arguments of its DEF (issue #238).
 
 use super::catalogue::{self, Entry, Form};
 use super::context::context;
+use super::program_names::ProgramNames;
 use crate::ui::theme;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -121,51 +123,164 @@ impl Signature {
         cursor_y: u16,
         list: Option<Rect>,
     ) {
-        let plain = theme::text();
-        let mark = plain.add_modifier(Modifier::REVERSED);
-        let mut lines: Vec<Line> = self
+        let forms: Vec<(&str, Option<Range<usize>>)> = self
             .forms
             .iter()
-            .map(|form| form_line(form, plain, mark))
+            .map(|form| (form.syntax, form.current.clone()))
             .collect();
-        lines.push(Line::from(Span::styled(self.entry.summary, theme::info())));
-        let width = self
-            .forms
-            .iter()
-            .map(|form| form.syntax.chars().count())
-            .chain([self.entry.summary.chars().count()])
-            .max()
-            .unwrap_or(0)
-            .min(usize::from(area.width)) as u16;
-
-        let height = lines.len() as u16;
-        let (above_end, below_start) = match list {
-            Some(rect) if rect.y < cursor_y => (rect.y, cursor_y + 1),
-            Some(rect) => (cursor_y, rect.bottom()),
-            None => (cursor_y, cursor_y + 1),
-        };
-        let y = if above_end >= area.y + height {
-            above_end - height
-        } else {
-            below_start
-        };
-        let x = keyword_x
-            .min(area.right().saturating_sub(width))
-            .max(area.x);
-        let rect = Rect::new(x, y, width, height).intersection(area);
-        frame.render_widget(Clear, rect);
-        frame.render_widget(Paragraph::new(lines).style(plain), rect);
+        draw_forms(
+            frame,
+            area,
+            (keyword_x, cursor_y),
+            list,
+            &forms,
+            self.entry.summary,
+        );
     }
 }
 
+/// The syntax line of a procedure or a function of the program (issue #238).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefSignature {
+    /// The DEF form, for example `PROCdraw(x, y)`.
+    pub syntax: String,
+    /// The character index of the first character of the name in the line.
+    pub start: usize,
+    /// The character range of the current argument name in `syntax`, or
+    /// `None` after too many commas.
+    pub current: Option<Range<usize>>,
+    pub summary: &'static str,
+}
+
+/// The syntax line of the call at the cursor: of a keyword, or of a
+/// procedure or a function of the program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Help {
+    Keyword(Signature),
+    Def(DefSignature),
+}
+
+/// The syntax line as `help` gives it, or else, for a `PROC` or `FN` call,
+/// the line of its DEF in `names`. A name with no DEF, or a DEF with no
+/// arguments, shows no line.
+pub fn help_with_names(line: &str, col: usize, names: &ProgramNames) -> Option<Help> {
+    if let Some(found) = help(line, col) {
+        return Some(Help::Keyword(found));
+    }
+    let call = context(line, col).call?;
+    let def = names
+        .def(&call.keyword)
+        .filter(|def| !def.args.is_empty())?;
+    let current = def.args.get(call.argument).map(|arg| {
+        let before: usize = def.args[..call.argument]
+            .iter()
+            .map(|arg| arg.chars().count() + ", ".len())
+            .sum();
+        let start = def.name.chars().count() + "(".len() + before;
+        start..start + arg.chars().count()
+    });
+    let summary = if def.name.starts_with("PROC") {
+        "A procedure of this program"
+    } else {
+        "A function of this program"
+    };
+    Some(Help::Def(DefSignature {
+        syntax: def.syntax(),
+        start: call.start,
+        current,
+        summary,
+    }))
+}
+
+impl Help {
+    /// The character index of the first character of the name in the line.
+    pub fn start(&self) -> usize {
+        match self {
+            Help::Keyword(found) => found.start,
+            Help::Def(found) => found.start,
+        }
+    }
+
+    /// Draw the lines as `Signature::draw` does.
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        keyword_x: u16,
+        cursor_y: u16,
+        list: Option<Rect>,
+    ) {
+        match self {
+            Help::Keyword(found) => found.draw(frame, area, keyword_x, cursor_y, list),
+            Help::Def(found) => draw_forms(
+                frame,
+                area,
+                (keyword_x, cursor_y),
+                list,
+                &[(&found.syntax, found.current.clone())],
+                found.summary,
+            ),
+        }
+    }
+}
+
+/// Draw the forms and the summary line, as `Signature::draw` tells. `at` is
+/// the column of the keyword and the screen row of the cursor.
+fn draw_forms(
+    frame: &mut Frame,
+    area: Rect,
+    at: (u16, u16),
+    list: Option<Rect>,
+    forms: &[(&str, Option<Range<usize>>)],
+    summary: &str,
+) {
+    let (keyword_x, cursor_y) = at;
+    let plain = theme::text();
+    let mark = plain.add_modifier(Modifier::REVERSED);
+    let mut lines: Vec<Line> = forms
+        .iter()
+        .map(|(syntax, current)| form_line(syntax, current.clone(), plain, mark))
+        .collect();
+    lines.push(Line::from(Span::styled(summary.to_string(), theme::info())));
+    let width = forms
+        .iter()
+        .map(|(syntax, _)| syntax.chars().count())
+        .chain([summary.chars().count()])
+        .max()
+        .unwrap_or(0)
+        .min(usize::from(area.width)) as u16;
+
+    let height = lines.len() as u16;
+    let (above_end, below_start) = match list {
+        Some(rect) if rect.y < cursor_y => (rect.y, cursor_y + 1),
+        Some(rect) => (cursor_y, rect.bottom()),
+        None => (cursor_y, cursor_y + 1),
+    };
+    let y = if above_end >= area.y + height {
+        above_end - height
+    } else {
+        below_start
+    };
+    let x = keyword_x
+        .min(area.right().saturating_sub(width))
+        .max(area.x);
+    let rect = Rect::new(x, y, width, height).intersection(area);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(Paragraph::new(lines).style(plain), rect);
+}
+
 /// The line of one form, with the current argument in the style `mark`.
-fn form_line(form: &FormLine, plain: Style, mark: Style) -> Line<'static> {
-    let Some(range) = form.current.clone() else {
-        return Line::from(Span::styled(form.syntax, plain));
+fn form_line(
+    syntax: &str,
+    current: Option<Range<usize>>,
+    plain: Style,
+    mark: Style,
+) -> Line<'static> {
+    let Some(range) = current else {
+        return Line::from(Span::styled(syntax.to_string(), plain));
     };
-    let part = |skip: usize, take: usize| -> String {
-        form.syntax.chars().skip(skip).take(take).collect()
-    };
+    let part =
+        |skip: usize, take: usize| -> String { syntax.chars().skip(skip).take(take).collect() };
     Line::from(vec![
         Span::styled(part(0, range.start), plain),
         Span::styled(part(range.start, range.len()), mark),
