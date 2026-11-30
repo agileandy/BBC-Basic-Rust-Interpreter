@@ -1022,20 +1022,38 @@ fn add_installed_libraries(executor: &mut Executor, lines: &RunLines) -> Result<
 
 /// Run `CHAIN file$`: load the program file with the rules of LOAD (issue
 /// #240). The run then stops, and the caller runs the loaded program. A file
-/// that is not there gives File not found, as INSTALL does. A bad line gives
-/// the syntax error of LOAD. ON ERROR can catch both.
+/// that is not there gives File not found, as INSTALL does. An empty name
+/// and a bad line give a syntax error. ON ERROR can catch each of them.
 fn chain_program(executor: &mut Executor, file: &Expression) -> Result<Flow, StepError> {
     let name = executor.eval_file_name(file)?;
+    let syntax_error = |message: String| BBCBasicError::SyntaxError {
+        message,
+        line: None,
+    };
+    // The text of LOAD "" at the prompt
+    if name.is_empty() {
+        return Err(syntax_error("Filename cannot be empty".to_string()).into());
+    }
     let path = crate::commands::resolve_program_path(&name);
     let chained = read_program_file(&path).map_err(|fault| match fault {
         LoadFault::Read(error) if error.kind() == std::io::ErrorKind::NotFound => {
             BBCBasicError::FileNotFound(path.clone())
         }
         LoadFault::Read(error) => BBCBasicError::DiskError(format!("{}: {}", path, error)),
-        LoadFault::Line(message) => BBCBasicError::SyntaxError {
-            message: format!("{} (program in memory unchanged)", message),
-            line: None,
-        },
+        LoadFault::BadLine(place, error) => {
+            let detail = match error {
+                BBCBasicError::SyntaxError { message, .. } => message,
+                other => other.to_string(),
+            };
+            syntax_error(format!(
+                "Bad line {} in the chained file: {}",
+                place, detail
+            ))
+        }
+        LoadFault::NoLineNumber(place, text) => syntax_error(format!(
+            "Bad line {} in the chained file: no line number: {}",
+            place, text
+        )),
     })?;
     Ok(Flow::Chain(Box::new(chained)))
 }

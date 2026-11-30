@@ -6,6 +6,7 @@
 //! and AUTO reads its lines with `Executor::read_text_line`. With no console,
 //! these are stdout and stdin, as before.
 
+use crate::error::BBCBasicError;
 use crate::executor::Executor;
 use crate::program::{parse_list_range, ProgramStore};
 use crate::runner::{run_program_with_outcome, run_typed_line_in, RunOutcome};
@@ -106,11 +107,16 @@ pub fn run_command(
         return Ok(Done);
     }
 
-    // CHAIN command (LOAD and RUN)
+    // CHAIN is the statement, so that its file name is an expression (issue
+    // #240). A file command word is also a command in lower case (issue
+    // #125), so the word becomes the keyword. The statement keeps the
+    // libraries of INSTALL (issue #185).
     if is_file_command && input_upper.starts_with("CHAIN ") {
-        let filename = extract_filename(input)?;
-        load_program(executor, program, &filename)?;
-        return run_outcome(run_program_with_outcome(executor, program));
+        return run_outcome(process_line(
+            executor,
+            program,
+            &format!("CHAIN{}", &input[5..]),
+        ));
     }
 
     // RENUMBER [start[, step]]
@@ -304,9 +310,15 @@ fn load_program(
 ) -> Result<(), String> {
     let path = resolve_program_path(filename);
 
-    let loaded = read_program_file(&path).map_err(|fault| match fault {
-        LoadFault::Read(error) => format!("Failed to read file {}: {}", path, error),
-        LoadFault::Line(message) => format!("{} (program in memory unchanged)", message),
+    let loaded = read_program_file(&path).map_err(|fault| {
+        let text = match fault {
+            LoadFault::Read(error) => return format!("Failed to read file {}: {}", path, error),
+            LoadFault::BadLine(place, error) => format!("Parse error at line {}: {}", place, error),
+            LoadFault::NoLineNumber(place, text) => {
+                format!("Line {} has no line number: {}", place, text)
+            }
+        };
+        format!("{} (program in memory unchanged)", text)
     })?;
 
     // Replace the program and clear the variables, as NEW does. A% to Z% stay.
@@ -319,12 +331,14 @@ fn load_program(
     Ok(())
 }
 
-/// Why a program file did not load.
+/// Why a program file did not load. A place is a line of the file, from 1.
 pub(crate) enum LoadFault {
     /// The file did not read
     Read(std::io::Error),
-    /// A line of the file did not tokenize, with the text of the fault
-    Line(String),
+    /// The line at this place did not tokenize
+    BadLine(usize, BBCBasicError),
+    /// The line at this place has no line number, with its text
+    NoLineNumber(usize, String),
 }
 
 /// Read the program file at `path` into a new store, with the rules of
@@ -332,14 +346,14 @@ pub(crate) enum LoadFault {
 /// no store, so the old program stays.
 pub(crate) fn read_program_file(path: &str) -> Result<ProgramStore, LoadFault> {
     let content = std::fs::read_to_string(path).map_err(LoadFault::Read)?;
-    let mut loaded = parse_program(&content).map_err(LoadFault::Line)?;
+    let mut loaded = parse_program(&content)?;
     // INSTALL searches the directory of this file first (issue #186)
     loaded.set_file(Some(absolute_file(path)));
     Ok(loaded)
 }
 
 /// Tokenize each line of the file text into a new program store
-fn parse_program(content: &str) -> Result<ProgramStore, String> {
+fn parse_program(content: &str) -> Result<ProgramStore, LoadFault> {
     let mut program = ProgramStore::new();
     for (line_num, line) in content.lines().enumerate() {
         let line = line.trim();
@@ -347,8 +361,7 @@ fn parse_program(content: &str) -> Result<ProgramStore, String> {
             continue; // Skip empty lines
         }
 
-        let tokenized =
-            tokenize(line).map_err(|e| format!("Parse error at line {}: {}", line_num + 1, e))?;
+        let tokenized = tokenize(line).map_err(|e| LoadFault::BadLine(line_num + 1, e))?;
 
         if let Some(line_number) = tokenized.line_number {
             // A line number with no statement deletes that line, as a typed line does.
@@ -358,11 +371,7 @@ fn parse_program(content: &str) -> Result<ProgramStore, String> {
                 program.store_line(tokenized);
             }
         } else {
-            return Err(format!(
-                "Line {} has no line number: {}",
-                line_num + 1,
-                line
-            ));
+            return Err(LoadFault::NoLineNumber(line_num + 1, line.to_string()));
         }
     }
     Ok(program)

@@ -259,3 +259,118 @@ fn in_the_ide_chain_runs_the_second_program_and_the_editor_text_stays() {
         ["10 PRINT \"FIRST\"", &format!("20 CHAIN \"{}\"", path)]
     );
 }
+
+#[test]
+fn the_prompt_chain_evaluates_its_expression() {
+    // R1: the typed CHAIN is the statement, not a command with text
+    let dir = test_dir("prompt_expression");
+    second_program(&dir);
+    write_program(&dir, "ab.bbas", &["10 PRINT \"AB\""]);
+    let (_, output) = run_in_dir(
+        &dir,
+        &[
+            "F$=\"second\"",
+            "CHAIN F$",
+            "CHAIN \"a\"+\"b\"",
+            "chain \"second\"",
+            "EXIT",
+        ],
+    );
+    assert!(!output.contains("Error"), "{}", output);
+    assert_eq!(output.matches("SECOND\n").count(), 2, "{}", output);
+    assert!(output.contains("AB\n"), "{}", output);
+}
+
+#[test]
+fn the_prompt_chain_with_a_statement_after_it_loads_the_named_file() {
+    // R1: the colon ends the expression, as in a program line
+    let dir = test_dir("prompt_colon");
+    second_program(&dir);
+    let (_, output) = run_in_dir(&dir, &["CHAIN \"second\":PRINT \"AFTER\"", "EXIT"]);
+    assert!(output.contains("SECOND\n"), "{}", output);
+    assert!(!output.contains("AFTER"), "{}", output);
+    assert!(!output.contains("Error"), "{}", output);
+}
+
+#[test]
+fn the_prompt_chain_and_the_program_chain_give_file_not_found() {
+    // R2
+    let dir = test_dir("prompt_missing");
+    let (_, output) = run_in_dir(
+        &dir,
+        &["CHAIN \"nosuch\"", "10 CHAIN \"nosuch\"", "RUN", "EXIT"],
+    );
+    assert!(
+        output.contains("Error: File not found: nosuch.bbas\n"),
+        "{}",
+        output
+    );
+    assert!(
+        output.contains("Error: File not found: nosuch.bbas at line 10\n"),
+        "{}",
+        output
+    );
+    assert!(!output.contains("Failed to read file"), "{}", output);
+}
+
+#[test]
+fn a_bad_line_in_the_chained_file_tells_its_place_in_the_chained_file() {
+    // R3
+    let dir = test_dir("bad_line");
+    let path = write_program(
+        &dir,
+        "bad.bbas",
+        &["10 PRINT 1", "20 PRINT 2", "PRINT 3", "70000 PRINT 4"],
+    );
+    let (result, output) = run(&[
+        "10 PRINT \"FIRST\"".to_string(),
+        format!("20 CHAIN \"{}\"", path),
+    ]);
+    assert_eq!(output, "FIRST\n");
+    assert_eq!(
+        result,
+        Err(
+            "Syntax error at line 20: Bad line 3 in the chained file: no line number: PRINT 3"
+                .to_string()
+        )
+    );
+
+    let path = write_program(&dir, "range.bbas", &["10 PRINT 1", "70000 PRINT 4"]);
+    let (result, _) = run(&[format!("20 CHAIN \"{}\"", path)]);
+    assert_eq!(
+        result,
+        Err(
+            "Syntax error at line 20: Bad line 2 in the chained file: Line number out of range"
+                .to_string()
+        )
+    );
+}
+
+#[test]
+fn an_empty_file_name_gives_the_error_of_the_prompt() {
+    // R4: the same text as LOAD "" at the prompt
+    let (result, _) = run(&["10 CHAIN \"\"".to_string()]);
+    assert_eq!(
+        result,
+        Err("Syntax error at line 10: Filename cannot be empty".to_string())
+    );
+    let (result, output) = run(&[
+        "10 ON ERROR PRINT \"CAUGHT \";ERR: END".to_string(),
+        "20 CHAIN \"\"".to_string(),
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, "CAUGHT 16\n");
+
+    let dir = test_dir("empty_name");
+    let (_, output) = run_in_dir(&dir, &["LOAD \"\"", "CHAIN \"\"", "EXIT"]);
+    assert!(
+        output.contains("Error: Filename cannot be empty\n"),
+        "{}",
+        output
+    );
+    assert!(
+        output.contains("Error: Syntax error: Filename cannot be empty\n"),
+        "{}",
+        output
+    );
+}
