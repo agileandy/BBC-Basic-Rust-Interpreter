@@ -216,3 +216,4 @@ mod issue_228_syntax_error_at_run;
 mod issue_231_next_extra_text;
 mod issue_230_ide_bad_line_runs;
 mod issue_232_shell_time_limit_option;
+mod issue_235_cursor_context;
