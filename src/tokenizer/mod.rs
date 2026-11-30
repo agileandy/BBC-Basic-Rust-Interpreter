@@ -136,20 +136,67 @@ fn starts_statement(tokens: &[Token]) -> bool {
     }
 }
 
-/// Tokenize a BBC BASIC source line
+/// Tokenize a BBC BASIC source line. The first reading uses the rule of this
+/// interpreter, in which a keyword is a whole word. If that reading gives an
+/// error, or its tokens do not parse, the line is read again with the rule of
+/// the BASIC 2 ROM (`tokenize_rom`), so that a compact line such as
+/// `FORI%=1TO10` runs (issue #246). The second reading is used only if it
+/// parses. If not, the result of the first reading stays, with its error.
 pub fn tokenize(source_line: &str) -> Result<TokenizedLine> {
-    tokenize_text(source_line, true)
+    let first = tokenize_text(source_line, true, false);
+    if first.as_ref().is_ok_and(parses) {
+        return first;
+    }
+    match tokenize_rom(source_line) {
+        Ok(second) if parses(&second) => Ok(second),
+        _ => first,
+    }
+}
+
+/// True if the tokens of the line parse. A line number alone parses.
+fn parses(line: &TokenizedLine) -> bool {
+    line.tokens.is_empty() || crate::parser::parse_line(line).is_ok()
+}
+
+/// Tokenize a source line with the rule of the BASIC 2 ROM tokenizer
+/// (BASIC2.asm, &8957 to &8A96, keyword table at &8071).
+///
+/// - At an upper-case letter A to W, the ROM compares the text with the
+///   keyword table in its order, and the first match is a token. For each
+///   pair in which one keyword starts the other (ENDPROC and END, GET$ and
+///   GET, ERROR and ERR, MODE and MOD), the longer keyword is first, so the
+///   first match is the longest match. A name character after the keyword
+///   does not stop the match: FORI% is FOR I%, TOTAL is TO TAL.
+/// - A lower-case letter, X, Y, Z or `_` starts a name, and the ROM skips
+///   the whole name. If no keyword matches, the ROM also skips the whole
+///   name, so ATOTAL is one name.
+/// - The name characters are letters, digits and `_` (&8926). A `%` or a
+///   `$` is not a name character, so a name ends at it.
+/// - A keyword with bit 0 of its flag byte set is conditional (&8A3E): it
+///   is not a keyword when a name character follows it, so TIMER is a name.
+/// - The table has INSTR(, POINT(, TAB(, LEFT$(, MID$(, RIGHT$( and
+///   STRING$( with the bracket, so TABLE is a name.
+/// - TOP is not a keyword. In an expression, the TO token and a P are TOP
+///   (&AEDC). After a value, TO is the TO of FOR.
+///
+/// The extension keywords of this interpreter, such as CASE and SUM, are not
+/// in the ROM table. They match only a whole word, so that a BBC Micro name
+/// such as SUM% stays a name. The extension names that start with a keyword,
+/// such as LISTADD, stay one name.
+pub fn tokenize_rom(source_line: &str) -> Result<TokenizedLine> {
+    tokenize_text(source_line, true, true)
 }
 
 /// Tokenize the text of one expression, such as the argument of EVAL.
 /// Leading digits are a number, not a line number (issue 147).
 pub fn tokenize_expression(text: &str) -> Result<Vec<Token>> {
-    tokenize_text(text, false).map(|line| line.tokens)
+    tokenize_text(text, false, false).map(|line| line.tokens)
 }
 
 /// Tokenize a text. If `line_numbers` is false, leading digits are not a
-/// line number.
-fn tokenize_text(source_line: &str, line_numbers: bool) -> Result<TokenizedLine> {
+/// line number. If `rom_rule` is true, words are read with the rule of the
+/// BASIC 2 ROM (`tokenize_rom`).
+fn tokenize_text(source_line: &str, line_numbers: bool, rom_rule: bool) -> Result<TokenizedLine> {
     let mut tokens = Vec::new();
     let mut line_number = None;
     let (keyword_map, extended_map) = create_keyword_maps();
@@ -420,32 +467,21 @@ fn tokenize_text(source_line: &str, line_numbers: bool) -> Result<TokenizedLine>
 
         // Keywords and identifiers
         if ch.is_alphabetic() || ch == '_' {
-            let mut word = String::new();
-
-            // Collect alphanumeric characters, underscores, % (integer), $ (string)
-            while let Some(&ch) = chars.peek() {
-                if ch.is_alphanumeric() || ch == '_' || ch == '%' || ch == '$' {
-                    word.push(ch);
-                    chars.next();
-                    // A `$` ends a name, so a keyword that ends in `$` ends
-                    // the word: CHR$65 is CHR$ 65, as in the ROM (issue #218)
-                    if ch == '$' && keyword_map.contains_key(&word) {
-                        break;
-                    }
-                    // A name cannot start with a digit, so a keyword and a
-                    // digit end the word: GOTO40 is GOTO 40, as in the ROM
-                    // (issue #225). PROC1 and FN1 are names, so they continue.
-                    if chars.peek().is_some_and(char::is_ascii_digit)
-                        && keyword_map.contains_key(&word)
-                        && word != "PROC"
-                        && word != "FN"
-                    {
-                        break;
-                    }
-                } else {
-                    break;
-                }
-            }
+            let mut word = if rom_rule {
+                take_rom_word(
+                    &mut chars,
+                    ends_with_value(&tokens),
+                    &keyword_map,
+                    &extended_map,
+                )
+            } else if starts_statement(&tokens) && starts_definition(&chars) {
+                // DEFFNname and DEFPROCname at the start of a statement are
+                // DEF and the name. The first reading of DEFFNa(r)=r*2 parses
+                // as an array assignment, so the ROM reading does not run.
+                chars.by_ref().take("DEF".len()).collect()
+            } else {
+                take_word(&mut chars, &keyword_map)
+            };
 
             // A short form is letters and a full stop, such as P. for PRINT
             if chars.peek() == Some(&'.') {
@@ -1124,6 +1160,168 @@ pub fn expand_short_form(line: &str) -> String {
             format!("{}{}", keyword, &line[end + 1..])
         }
         _ => line.to_string(),
+    }
+}
+
+/// The keywords of the BASIC 2 ROM table that are not a keyword when a name
+/// character follows them: bit 0 of the flag byte (&8A3E). TIMER is a name.
+const CONDITIONAL_KEYWORDS: &[&str] = &[
+    "BGET", "BPUT", "CLEAR", "CLOSE", "CLG", "CLS", "COUNT", "ENDPROC", "END", "ERL", "EOF", "ERR",
+    "EXT", "FALSE", "HIMEM", "LOMEM", "NEW", "OLD", "PAGE", "PTR", "PI", "POS", "RETURN", "REPORT",
+    "RUN", "RND", "STOP", "TIME", "TRUE", "VPOS",
+];
+
+/// The keywords that a name can start with. The ROM table has INSTR(,
+/// POINT( and TAB( with the bracket, so TABLE is a name. EDIT is not in the
+/// BASIC 2 table.
+const KEYWORDS_NOT_AT_NAME_START: &[&str] = &["EDIT", "INSTR", "POINT", "TAB"];
+
+/// The extension names that the parser and the executor find by name, and
+/// that start with a keyword. They stay one name.
+const EXTENSION_NAMES: &[&str] = &[
+    "LINE$",
+    "LISTADD",
+    "LISTADDCOL",
+    "LISTCLEAR",
+    "LISTDIR$",
+    "LISTGET",
+    "LISTGET$",
+    "LISTINSERT",
+    "LISTISSTR",
+    "LISTKIND$",
+    "LISTLEN",
+    "LISTREMOVE",
+    "LISTSET",
+    "LOADJSON$",
+    "NOTE",
+    "REPORT$",
+    "SAVEJSON",
+    "TIME$",
+    "TOJSON$",
+];
+
+/// True if the character can be in a name after its first character: the
+/// name characters of the ROM (&8926) are letters, digits and `_`.
+fn is_name_character(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// True if the text starts with DEFFN or DEFPROC in upper case and a name.
+/// No variable name can usefully start with these letters.
+fn starts_definition(chars: &std::iter::Peekable<std::str::Chars>) -> bool {
+    let text: String = chars.clone().take("DEFPROC".len() + 1).collect();
+    ["DEFFN", "DEFPROC"].into_iter().any(|start| {
+        text.strip_prefix(start)
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(is_name_character)
+    })
+}
+
+/// Take a word with the rule of this interpreter: letters, digits, `_`, `%`
+/// and `$`, with the 2 exceptions below.
+fn take_word(
+    chars: &mut std::iter::Peekable<std::str::Chars>,
+    keyword_map: &HashMap<String, u8>,
+) -> String {
+    let mut word = String::new();
+
+    // Collect alphanumeric characters, underscores, % (integer), $ (string)
+    while let Some(&ch) = chars.peek() {
+        if ch.is_alphanumeric() || ch == '_' || ch == '%' || ch == '$' {
+            word.push(ch);
+            chars.next();
+            // A `$` ends a name, so a keyword that ends in `$` ends
+            // the word: CHR$65 is CHR$ 65, as in the ROM (issue #218)
+            if ch == '$' && keyword_map.contains_key(&word) {
+                break;
+            }
+            // A name cannot start with a digit, so a keyword and a
+            // digit end the word: GOTO40 is GOTO 40, as in the ROM
+            // (issue #225). PROC1 and FN1 are names, so they continue.
+            if chars.peek().is_some_and(char::is_ascii_digit)
+                && keyword_map.contains_key(&word)
+                && word != "PROC"
+                && word != "FN"
+            {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    word
+}
+
+/// Take a word with the rule of the BASIC 2 ROM (`tokenize_rom`): letters,
+/// digits and `_`, then one `%` or `$` that ends it. A keyword at the start
+/// of the word can be a token alone (`first_token_length`).
+fn take_rom_word(
+    chars: &mut std::iter::Peekable<std::str::Chars>,
+    after_value: bool,
+    keyword_map: &HashMap<String, u8>,
+    extended_map: &HashMap<String, (u8, u8)>,
+) -> String {
+    let mut ahead = chars.clone();
+    let mut word = String::new();
+    while let Some(ch) = ahead.next_if(|c| is_name_character(*c)) {
+        word.push(ch);
+    }
+    if let Some(ch) = ahead.next_if(|c| matches!(c, '%' | '$')) {
+        word.push(ch);
+    }
+    word.truncate(first_token_length(
+        &word,
+        after_value,
+        keyword_map,
+        extended_map,
+    ));
+    for _ in word.chars() {
+        chars.next();
+    }
+    word
+}
+
+/// Give the length of the first token of a word, as in the tokenizer of the
+/// BASIC 2 ROM (&89F0 to &8A54). At the start of an upper-case word, the
+/// longest keyword of the ROM table is a token, also when a name character
+/// follows it: FORI% is FOR I%, TOTAL is TO TAL. A conditional keyword with
+/// a name character after it is not a keyword, so the word is a name. A
+/// whole keyword, PROCname, FNname and an extension name are one word. TO
+/// and P are TOP, the end of the program, except after a value, where TO is
+/// the TO of FOR (&AEDC). The extension keywords only match a whole word.
+fn first_token_length(
+    word: &str,
+    after_value: bool,
+    keyword_map: &HashMap<String, u8>,
+    extended_map: &HashMap<String, (u8, u8)>,
+) -> usize {
+    let whole = word.len();
+    if !word.starts_with(|c: char| c.is_ascii_uppercase())
+        || keyword_map.contains_key(word)
+        || extended_map.contains_key(word)
+        || EXTENSION_NAMES.contains(&word)
+        || split_proc_or_fn(word).is_some()
+    {
+        return whole;
+    }
+    if word.starts_with("TOP") && !after_value {
+        return "TOP".len();
+    }
+    let keyword = (1..whole)
+        .rev()
+        .filter(|end| word.is_char_boundary(*end))
+        .map(|end| &word[..end])
+        .find(|start| {
+            keyword_map.contains_key(*start) && !KEYWORDS_NOT_AT_NAME_START.contains(start)
+        });
+    match keyword {
+        Some(keyword)
+            if !(CONDITIONAL_KEYWORDS.contains(&keyword)
+                && word[keyword.len()..].starts_with(is_name_character)) =>
+        {
+            keyword.len()
+        }
+        _ => whole,
     }
 }
 
