@@ -223,3 +223,4 @@ mod issue_236_suggestion_list;
 mod issue_237_syntax_line;
 mod issue_238_program_names;
 mod issue_244_remove_sqrt;
+mod issue_245_helper_name_gaps;
