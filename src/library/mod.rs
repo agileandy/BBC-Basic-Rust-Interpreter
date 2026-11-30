@@ -23,7 +23,7 @@
 
 use crate::error::BBCBasicError;
 use crate::tokenizer::{tokenize, TokenizedLine};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// One line of a library file
 #[derive(Debug, Clone)]
@@ -79,19 +79,25 @@ impl LibraryStore {
     }
 
     /// The path of the library file with the supplied name. The extension
-    /// `.bbas` is added when the name has none. An absolute name is used as
-    /// it is. The search places are, in this order: the directory of the
-    /// program file, the working directory, then each library directory. A
-    /// relative name with a directory part, such as `lib/numbers`, uses only
-    /// the first 2 places (issue #253). With no file in a search place, the
-    /// path is the name with the extension.
+    /// `.bbas` is added when the name has none. An absolute name, and a name
+    /// that starts with `.` or `..`, is used as it is. The search places
+    /// are, in this order: the directory of the program file, the working
+    /// directory, then each library directory. A relative name with a
+    /// directory part, such as `lib/numbers`, uses only the first 2 places
+    /// (issue #253). With no file in a search place, the path is the name
+    /// with the extension.
     ///
     /// BBC BASIC for Windows has no search: a program adds `@dir$` or
     /// `@lib$` to the name (bbcwin5.html#install). This interpreter has no
     /// `@dir$` and no `@lib$`, so the search does their work.
     pub fn library_path(&self, name: &str) -> String {
         let path = crate::commands::resolve_program_path(name);
-        if Path::new(&path).is_absolute() {
+        let fixed = Path::new(&path).is_absolute()
+            || matches!(
+                Path::new(&path).components().next(),
+                Some(Component::CurDir | Component::ParentDir)
+            );
+        if fixed {
             return path;
         }
         let has_directory = Path::new(&path)

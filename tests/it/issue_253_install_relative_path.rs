@@ -69,6 +69,24 @@ fn the_working_directory_is_used_when_the_program_directory_has_no_file() {
 }
 
 #[test]
+fn a_name_that_starts_with_a_dot_uses_only_the_working_directory() {
+    let program_dir = test_dir("dot_program");
+    let start_dir = test_dir("dot_start");
+    write_library(&program_dir, "program directory");
+    write_library(&start_dir, "working directory");
+    let path = program_dir.join("prog.bas");
+    fs::write(&path, "10 INSTALL \"./lib/rel\"\n20 PROCrel\n").expect("program is written");
+
+    let (_, output) = run_in_dir(
+        &start_dir,
+        &[&format!("CHAIN \"{}\"", path.display()), "EXIT"],
+    );
+
+    assert!(output.contains("working directory"), "{output}");
+    assert!(!output.contains("program directory"), "{output}");
+}
+
+#[test]
 fn the_library_demo_runs_from_the_examples_directory() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
 
